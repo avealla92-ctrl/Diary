@@ -4,6 +4,7 @@ import {
   BookOpen,
   CalendarCheck,
   Download,
+  HardDrive,
   HeartPulse,
   MessageSquareText,
   Moon,
@@ -13,6 +14,7 @@ import {
   Users,
 } from 'lucide-react';
 import { MonthlyHabit, ViewId } from '../types/diary';
+import { StorageMode } from '../utils/fileStorage';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 
@@ -21,6 +23,9 @@ interface SidebarProps {
   onSelectView: (view: ViewId) => void;
   currentMonthHabits: MonthlyHabit[];
   todayHabitsDone: number;
+  storageMode: StorageMode;
+  connectedFileName: string | null;
+  filePermissionNeeded: boolean;
   onOpenBackup: () => void;
   onOpenPalette: () => void;
 }
@@ -47,6 +52,9 @@ export function Sidebar({
   onSelectView,
   currentMonthHabits,
   todayHabitsDone,
+  storageMode,
+  connectedFileName,
+  filePermissionNeeded,
   onOpenBackup,
   onOpenPalette,
 }: SidebarProps) {
@@ -208,10 +216,32 @@ export function Sidebar({
 
           {/* Quiet on-device storage readout & backup */}
           <div className="border-t border-line pt-3.5 px-1 space-y-1.5">
-            <p className="px-2 text-[11px] text-ink-muted inline-flex items-center gap-1.5">
-              <Smartphone className="w-3.5 h-3.5 shrink-0 text-spruce" strokeWidth={1.75} />
-              <span>{isRu ? 'Только на устройстве' : 'Stored on this device'}</span>
-            </p>
+            <button
+              type="button"
+              onClick={onOpenBackup}
+              className="px-2 text-[11px] text-ink-muted hover:text-ink inline-flex items-center gap-1.5 w-full text-left cursor-pointer"
+            >
+              {storageMode === 'file' && connectedFileName ? (
+                <>
+                  <HardDrive
+                    className={`w-3.5 h-3.5 shrink-0 ${filePermissionNeeded ? 'text-rose-muted' : 'text-spruce'}`}
+                    strokeWidth={1.75}
+                  />
+                  <span className="truncate">
+                    {filePermissionNeeded
+                      ? isRu
+                        ? 'Подтвердить файл'
+                        : 'Reconnect file'
+                      : connectedFileName}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Smartphone className="w-3.5 h-3.5 shrink-0 text-spruce" strokeWidth={1.75} />
+                  <span>{isRu ? 'Кэш браузера' : 'Browser cache'}</span>
+                </>
+              )}
+            </button>
 
             <button
               type="button"
@@ -219,7 +249,7 @@ export function Sidebar({
               className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium text-ink-secondary hover:text-ink hover:bg-surface-subtle cursor-pointer whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
-              <span>{isRu ? 'Данные и копия' : 'Data & backup'}</span>
+              <span>{isRu ? 'Хранилище и копия' : 'Storage & backup'}</span>
             </button>
           </div>
         </div>

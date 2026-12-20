@@ -15,10 +15,28 @@ import {
   getDayHabitLog,
   getWeekStartMonday,
   loadDiaryState,
+  parseImportedDiary,
   parseStorageEventValue,
   saveDiaryState,
   STORAGE_KEY,
 } from './utils/storage';
+import {
+  checkHandleReadWritePermission,
+  classifyFileError,
+  clearPersistedFileHandle,
+  FileHandleLike,
+  loadPersistedFileHandle,
+  loadStorageMode,
+  pickExistingDiaryFile,
+  pickNewDiaryFile,
+  readDiaryTextFromFile,
+  requestHandleReadWritePermission,
+  savePersistedFileHandle,
+  saveStorageMode,
+  StorageMode,
+  writeDiaryToFile,
+} from './utils/fileStorage';
+import { useLanguage } from './i18n/LanguageContext';
 import { Sidebar } from './components/Sidebar';
 import { TodayView } from './components/TodayView';
 import { HourlyFeelingsView } from './components/HourlyFeelingsView';
@@ -28,9 +46,11 @@ import { PeopleView } from './components/PeopleView';
 import { WeeklyReviewView } from './components/WeeklyReviewView';
 import { ArchiveView } from './components/ArchiveView';
 import { DataBackupModal } from './components/DataBackupModal';
+import { StorageChoiceModal } from './components/StorageChoiceModal';
 import { PaletteModal } from './components/PaletteModal';
 
 export default function App() {
+  const { isRu } = useLanguage();
   const [state, setState] = useState<DiaryState>(() => loadDiaryState());
   const [activeView, setActiveView] = useState<ViewId>('today');
   const [selectedDateKey, setSelectedDateKey] = useState<string>(() => toDateKey(new Date()));
@@ -39,16 +59,104 @@ export default function App() {
   const [backupOpen, setBackupOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
-  const skipNextLocalSaveRef = useRef(false);
+  const [storageMode, setStorageMode] = useState<StorageMode>(() => loadStorageMode() ?? 'browser');
+  const [showStorageChoice, setShowStorageChoice] = useState<boolean>(() => loadStorageMode() === null);
+  const [connectedFileName, setConnectedFileName] = useState<string | null>(null);
+  const [filePermissionNeeded, setFilePermissionNeeded] = useState(false);
+  const [fileLastSavedAt, setFileLastSavedAt] = useState<string | null>(null);
+  const [fileSyncError, setFileSyncError] = useState<string | null>(null);
 
-  // Persist all diary data directly on the user's device via localStorage
+  const fileHandleRef = useRef<FileHandleLike | null>(null);
+  const fileWriteTimerRef = useRef<number | null>(null);
+  const skipNextLocalSaveRef = useRef(false);
+  const stateRef = useRef<DiaryState>(state);
+  stateRef.current = state;
+
+  const formatTimeNow = () =>
+    new Date().toLocaleTimeString(isRu ? 'ru-RU' : 'en-US', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+  // Restore saved file handle if the user previously chose direct file storage
+  useEffect(() => {
+    let cancelled = false;
+    const restoreHandle = async () => {
+      if (loadStorageMode() !== 'file') return;
+      const handle = await loadPersistedFileHandle();
+      if (!handle || cancelled) return;
+      fileHandleRef.current = handle;
+      setConnectedFileName(handle.name);
+      const perm = await checkHandleReadWritePermission(handle);
+      if (cancelled) return;
+      if (perm === 'granted') {
+        setFilePermissionNeeded(false);
+        const currentEntries = Object.keys(stateRef.current.entries).length;
+        if (currentEntries === 0) {
+          try {
+            const text = await readDiaryTextFromFile(handle);
+            const parsed = parseImportedDiary(text);
+            if (parsed && !cancelled) {
+              setState(parsed);
+            }
+          } catch {
+            // Keep browser state if file cannot be read yet
+          }
+        }
+      } else {
+        setFilePermissionNeeded(true);
+      }
+    };
+    void restoreHandle();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Persist all diary data directly on the user's device via localStorage (always mirrored as safety net)
   useEffect(() => {
     if (skipNextLocalSaveRef.current) {
       skipNextLocalSaveRef.current = false;
       return;
     }
     saveDiaryState(state);
-  }, [state]);
+
+    if (storageMode !== 'file' || !fileHandleRef.current || filePermissionNeeded) {
+      return;
+    }
+
+    if (fileWriteTimerRef.current !== null) {
+      window.clearTimeout(fileWriteTimerRef.current);
+    }
+
+    fileWriteTimerRef.current = window.setTimeout(async () => {
+      fileWriteTimerRef.current = null;
+      const handle = fileHandleRef.current;
+      if (!handle) return;
+      try {
+        await writeDiaryToFile(handle, state);
+        setFileLastSavedAt(formatTimeNow());
+        setFileSyncError(null);
+      } catch (err) {
+        const kind = classifyFileError(err);
+        if (kind === 'blocked') {
+          setFilePermissionNeeded(true);
+        } else {
+          setFileSyncError(
+            isRu
+              ? 'Не удалось записать изменения в файл. Записи сохранены в кэш браузера.'
+              : 'Could not write to the file. Changes are safely saved in browser cache.'
+          );
+        }
+      }
+    }, 600);
+
+    return () => {
+      if (fileWriteTimerRef.current !== null) {
+        window.clearTimeout(fileWriteTimerRef.current);
+      }
+    };
+  }, [state, storageMode, filePermissionNeeded, isRu]);
 
   // Keep multiple open tabs on the same device & address live-synced
   useEffect(() => {
@@ -62,6 +170,134 @@ export default function App() {
     window.addEventListener('storage', handleStorage);
     return () => window.removeEventListener('storage', handleStorage);
   }, []);
+
+  const fileErrorMessage = (err: unknown): string | undefined => {
+    const kind = classifyFileError(err);
+    if (kind === 'aborted') return undefined;
+    if (kind === 'blocked') {
+      return isRu
+        ? 'Браузер ограничил прямой доступ к папке в этом окне. Выберите «Кэш браузера» или скачайте JSON-копию в разделе «Хранилище и копия».'
+        : 'The browser blocked direct folder access in this window. Choose browser cache or export a JSON backup in Storage & backup.';
+    }
+    if (kind === 'unsupported') {
+      return isRu
+        ? 'Этот браузер не поддерживает прямую запись в файл. Выберите «Кэш браузера».'
+        : 'This browser does not support direct file writes. Choose browser cache instead.';
+    }
+    return isRu ? 'Не удалось подключить файл.' : 'Could not connect the file.';
+  };
+
+  const handleChooseBrowserCache = () => {
+    saveStorageMode('browser');
+    setStorageMode('browser');
+    setShowStorageChoice(false);
+    setFileSyncError(null);
+  };
+
+  const handleCreateStorageFile = async (): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const handle = await pickNewDiaryFile();
+      await writeDiaryToFile(handle, stateRef.current);
+      await savePersistedFileHandle(handle);
+      fileHandleRef.current = handle;
+      setConnectedFileName(handle.name);
+      setFilePermissionNeeded(false);
+      setFileLastSavedAt(formatTimeNow());
+      setFileSyncError(null);
+      saveStorageMode('file');
+      setStorageMode('file');
+      setShowStorageChoice(false);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: fileErrorMessage(err) };
+    }
+  };
+
+  const handleOpenStorageFile = async (): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const handle = await pickExistingDiaryFile();
+      const perm = await requestHandleReadWritePermission(handle);
+      if (perm !== 'granted') {
+        return {
+          ok: false,
+          error: isRu
+            ? 'Нужно разрешение на запись, чтобы сохранять историю в этот файл.'
+            : 'Write permission is needed to auto-save to this file.',
+        };
+      }
+      const text = await readDiaryTextFromFile(handle);
+      const parsed = parseImportedDiary(text);
+      if (!parsed) {
+        return {
+          ok: false,
+          error: isRu
+            ? 'Этот файл не похож на резервную копию Daybook.'
+            : 'That file does not look like a valid Daybook backup.',
+        };
+      }
+      await savePersistedFileHandle(handle);
+      fileHandleRef.current = handle;
+      setConnectedFileName(handle.name);
+      setFilePermissionNeeded(false);
+      setFileLastSavedAt(formatTimeNow());
+      setFileSyncError(null);
+      saveStorageMode('file');
+      setStorageMode('file');
+      setShowStorageChoice(false);
+      setState(parsed);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: fileErrorMessage(err) };
+    }
+  };
+
+  const handleReconnectFile = async (): Promise<{ ok: boolean; error?: string }> => {
+    const handle = fileHandleRef.current;
+    if (!handle) return handleOpenStorageFile();
+    try {
+      const perm = await requestHandleReadWritePermission(handle);
+      if (perm !== 'granted') {
+        return {
+          ok: false,
+          error: isRu ? 'Доступ к файлу не подтверждён.' : 'File access was not granted.',
+        };
+      }
+      await writeDiaryToFile(handle, stateRef.current);
+      setFilePermissionNeeded(false);
+      setFileLastSavedAt(formatTimeNow());
+      setFileSyncError(null);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: fileErrorMessage(err) };
+    }
+  };
+
+  const handleSaveFileNow = async (): Promise<{ ok: boolean; error?: string }> => {
+    const handle = fileHandleRef.current;
+    if (!handle) return handleCreateStorageFile();
+    try {
+      await writeDiaryToFile(handle, stateRef.current);
+      setFilePermissionNeeded(false);
+      setFileLastSavedAt(formatTimeNow());
+      setFileSyncError(null);
+      return { ok: true };
+    } catch (err) {
+      const kind = classifyFileError(err);
+      if (kind === 'blocked') setFilePermissionNeeded(true);
+      return { ok: false, error: fileErrorMessage(err) };
+    }
+  };
+
+  const handleDisconnectFile = async () => {
+    await clearPersistedFileHandle();
+    fileHandleRef.current = null;
+    setConnectedFileName(null);
+    setFilePermissionNeeded(false);
+    setFileLastSavedAt(null);
+    setFileSyncError(null);
+    saveStorageMode('browser');
+    setStorageMode('browser');
+  };
 
   const todayKey = toDateKey(new Date());
   const currentMonthKey = toMonthKey(new Date());
@@ -206,6 +442,9 @@ export default function App() {
         onSelectView={handleSelectView}
         currentMonthHabits={currentMonthHabits}
         todayHabitsDone={todayHabitsDone}
+        storageMode={storageMode}
+        connectedFileName={connectedFileName}
+        filePermissionNeeded={filePermissionNeeded}
         onOpenBackup={() => setBackupOpen(true)}
         onOpenPalette={() => setPaletteOpen(true)}
       />
@@ -298,8 +537,27 @@ export default function App() {
         open={backupOpen}
         onClose={() => setBackupOpen(false)}
         state={state}
+        storageMode={storageMode}
+        connectedFileName={connectedFileName}
+        filePermissionNeeded={filePermissionNeeded}
+        fileLastSavedAt={fileLastSavedAt}
+        fileSyncError={fileSyncError}
+        onSwitchToBrowserCache={handleChooseBrowserCache}
+        onCreateStorageFile={handleCreateStorageFile}
+        onOpenStorageFile={handleOpenStorageFile}
+        onReconnectFile={handleReconnectFile}
+        onSaveFileNow={handleSaveFileNow}
+        onDisconnectFile={handleDisconnectFile}
         onReplaceState={(next) => setState(next)}
         onClearAll={() => setState(createEmptyState())}
+      />
+
+      <StorageChoiceModal
+        open={showStorageChoice}
+        onChooseBrowserCache={handleChooseBrowserCache}
+        onCreateFile={handleCreateStorageFile}
+        onOpenExistingFile={handleOpenStorageFile}
+        onDismiss={handleChooseBrowserCache}
       />
 
       <PaletteModal open={paletteOpen} onClose={() => setPaletteOpen(false)} />
