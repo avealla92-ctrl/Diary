@@ -1,12 +1,24 @@
-export type ViewId = 'today' | 'habit' | 'people' | 'weekly' | 'archive';
+export type Language = 'ru' | 'en';
+
+export type ViewId =
+  | 'today'
+  | 'feelings'
+  | 'thoughts'
+  | 'habit'
+  | 'people'
+  | 'weekly'
+  | 'archive';
 
 export type TimeOfDay = 'anytime' | 'morning' | 'afternoon' | 'evening';
+
+export type TaskPriority = 'high' | 'medium' | 'low';
 
 export interface DailyTask {
   id: string;
   text: string;
   completed: boolean;
   timeOfDay: TimeOfDay;
+  priority?: TaskPriority;
   createdAt: string;
 }
 
@@ -18,8 +30,10 @@ export interface CommunicationEntry {
   id: string;
   personName: string;
   channel: InteractionChannel;
-  durationMinutes: number;
+  durationMinutes?: number;
   moodImpact: MoodImpact;
+  feelingsDuring?: string[];
+  feelingsAfter?: string[];
   note: string;
 }
 
@@ -32,6 +46,11 @@ export interface DailyHabitLog {
   note: string;
 }
 
+export interface HourlyFeelingSlot {
+  feelings: string[]; // Built-in feeling IDs or custom feeling strings
+  note?: string;
+}
+
 export interface DayEntry {
   date: string; // YYYY-MM-DD
   mood: MoodScore | null;
@@ -39,6 +58,8 @@ export interface DayEntry {
   communications: CommunicationEntry[];
   gratitudes: [string, string, string, string, string];
   habitLogs: Record<string, DailyHabitLog>; // keyed by MonthlyHabit.id
+  hourlyFeelings: Record<string, HourlyFeelingSlot>; // keyed by hour "00".."23"
+  hourlyThoughts: Record<string, string>; // keyed by hour "00".."23"
   // Legacy single-habit fields kept optional for backward-compatible migration
   habitStatus?: HabitStatus;
   habitNote?: string;
@@ -71,11 +92,12 @@ export interface DiaryState {
 
 export interface PersonStat {
   name: string;
-  totalMinutes: number;
   interactions: number;
   avgMoodImpact: number;
   sharePercent: number;
   topChannel: InteractionChannel;
   lastDate: string;
+  topFeelingsDuring: string[];
+  topFeelingsAfter: string[];
   records: Array<CommunicationEntry & { date: string }>;
 }

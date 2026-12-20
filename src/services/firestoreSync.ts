@@ -21,10 +21,12 @@ import {
   DailyTask,
   DayEntry,
   DiaryState,
+  HourlyFeelingSlot,
   MonthlyHabit,
   MoodScore,
   WeeklyReflection,
 } from '../types/diary';
+import { stripDemoSeedData } from '../data/seedData';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_RE = /^\d{4}-\d{2}$/;
@@ -93,6 +95,45 @@ function sanitizeHabitLogs(logs: Record<string, DailyHabitLog>): Record<string, 
   return out;
 }
 
+function sanitizeHourlyFeelings(
+  slots: Record<string, HourlyFeelingSlot> | undefined
+): Record<string, HourlyFeelingSlot> {
+  const out: Record<string, HourlyFeelingSlot> = {};
+  if (!slots || typeof slots !== 'object') return out;
+  Object.entries(slots)
+    .slice(0, 24)
+    .forEach(([hourKey, slot]) => {
+      if (!/^\d{2}$/.test(hourKey) || !slot || typeof slot !== 'object') return;
+      const feelings = Array.isArray(slot.feelings)
+        ? slot.feelings
+            .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+            .map((f) => clampStr(f.trim(), 80))
+            .slice(0, 20)
+        : [];
+      const note = typeof slot.note === 'string' ? clampStr(slot.note, 1000) : '';
+      if (feelings.length > 0 || note.trim().length > 0) {
+        out[hourKey] = note ? { feelings, note } : { feelings };
+      }
+    });
+  return out;
+}
+
+function sanitizeHourlyThoughts(
+  thoughts: Record<string, string> | undefined
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!thoughts || typeof thoughts !== 'object') return out;
+  Object.entries(thoughts)
+    .slice(0, 24)
+    .forEach(([hourKey, text]) => {
+      if (!/^\d{2}$/.test(hourKey) || typeof text !== 'string') return;
+      if (text.length > 0) {
+        out[hourKey] = clampStr(text, 3000);
+      }
+    });
+  return out;
+}
+
 export async function ensureUserProfile(user: User): Promise<void> {
   const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
@@ -157,6 +198,12 @@ function mapEntryDoc(docId: string, data: Record<string, unknown>): DayEntry {
       data.habitLogs && typeof data.habitLogs === 'object'
         ? (data.habitLogs as Record<string, DailyHabitLog>)
         : {},
+    hourlyFeelings: sanitizeHourlyFeelings(
+      data.hourlyFeelings as Record<string, HourlyFeelingSlot> | undefined
+    ),
+    hourlyThoughts: sanitizeHourlyThoughts(
+      data.hourlyThoughts as Record<string, string> | undefined
+    ),
     journalNote: typeof data.journalNote === 'string' ? data.journalNote : '',
     updatedAt: new Date().toISOString(),
   };
@@ -247,13 +294,15 @@ export async function fetchUserDiary(uid: string): Promise<LoadedCloudDiary> {
     handleFirestoreError(error, OperationType.LIST, reflectionsPath);
   }
 
+  const cleaned = stripDemoSeedData({
+    entries,
+    monthlyHabits,
+    weeklyReflections,
+    version: 3,
+  });
+
   return {
-    state: {
-      entries,
-      monthlyHabits,
-      weeklyReflections,
-      version: 2,
-    },
+    state: cleaned,
     knownEntryIds,
     knownHabitIds,
     knownReflectionIds,
@@ -294,7 +343,13 @@ export function subscribeUserDiary(
         docIds.add(docSnap.id);
         entries[mapped.date] = mapped;
       });
-      callbacks.onEntries(entries, docIds);
+      const cleaned = stripDemoSeedData({
+        entries,
+        monthlyHabits: {},
+        weeklyReflections: {},
+        version: 3,
+      });
+      callbacks.onEntries(cleaned.entries, docIds);
     },
     (error) => reportError(error, entriesPath)
   );
@@ -312,7 +367,13 @@ export function subscribeUserDiary(
         if (!monthlyHabits[habit.monthKey]) monthlyHabits[habit.monthKey] = [];
         monthlyHabits[habit.monthKey].push(habit);
       });
-      callbacks.onHabits(monthlyHabits, docIds);
+      const cleaned = stripDemoSeedData({
+        entries: {},
+        monthlyHabits,
+        weeklyReflections: {},
+        version: 3,
+      });
+      callbacks.onHabits(cleaned.monthlyHabits, docIds);
     },
     (error) => reportError(error, habitsPath)
   );
@@ -354,6 +415,8 @@ export async function saveDayEntryToCloud(
     communications: sanitizeComms(entry.communications),
     gratitudes: sanitizeGratitudes(entry.gratitudes),
     habitLogs: sanitizeHabitLogs(entry.habitLogs),
+    hourlyFeelings: sanitizeHourlyFeelings(entry.hourlyFeelings),
+    hourlyThoughts: sanitizeHourlyThoughts(entry.hourlyThoughts),
     journalNote: clampStr(entry.journalNote, 15000),
     updatedAt: serverTimestamp(),
   };
@@ -512,6 +575,8 @@ export async function migrateLocalDiaryToCloud(
             communications: sanitizeComms(entry.communications),
             gratitudes: sanitizeGratitudes(entry.gratitudes),
             habitLogs: sanitizeHabitLogs(entry.habitLogs),
+            hourlyFeelings: sanitizeHourlyFeelings(entry.hourlyFeelings),
+            hourlyThoughts: sanitizeHourlyThoughts(entry.hourlyThoughts),
             journalNote: clampStr(entry.journalNote, 15000),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),

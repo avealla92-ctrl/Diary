@@ -13,13 +13,19 @@ import {
   DailyHabitLog,
   DayEntry,
   DiaryState,
+  HourlyFeelingSlot,
   InteractionChannel,
   MonthlyHabit,
   MoodImpact,
   MoodScore,
   PersonStat,
 } from '../types/diary';
-import { createEmptyEntry, createSeedState, toDateKey } from '../data/seedData';
+import {
+  createEmptyEntry,
+  createEmptyState,
+  stripDemoSeedData,
+  toDateKey,
+} from '../data/seedData';
 
 export const STORAGE_KEY = 'daybook_diary_state_v1';
 
@@ -29,7 +35,7 @@ export const STORAGE_KEY = 'daybook_diary_state_v1';
  */
 function normalizeDiaryState(raw: unknown): DiaryState {
   if (!raw || typeof raw !== 'object') {
-    return createSeedState();
+    return createEmptyState();
   }
   const parsed = raw as {
     entries?: Record<string, Partial<DayEntry>>;
@@ -102,41 +108,95 @@ function normalizeDiaryState(raw: unknown): DiaryState {
         typeof rawGratitudes[4] === 'string' ? rawGratitudes[4] : '',
       ];
 
+      const hourlyFeelings: Record<string, HourlyFeelingSlot> = {};
+      if (entry.hourlyFeelings && typeof entry.hourlyFeelings === 'object') {
+        Object.entries(entry.hourlyFeelings).forEach(([hourKey, slot]) => {
+          if (!/^\d{2}$/.test(hourKey) || !slot || typeof slot !== 'object') return;
+          const list = Array.isArray(slot.feelings)
+            ? slot.feelings.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).slice(0, 20)
+            : [];
+          const note = typeof slot.note === 'string' ? slot.note.slice(0, 1000) : '';
+          if (list.length > 0 || note.trim().length > 0) {
+            hourlyFeelings[hourKey] = note ? { feelings: list, note } : { feelings: list };
+          }
+        });
+      }
+
+      const hourlyThoughts: Record<string, string> = {};
+      if (entry.hourlyThoughts && typeof entry.hourlyThoughts === 'object') {
+        Object.entries(entry.hourlyThoughts).forEach(([hourKey, text]) => {
+          if (!/^\d{2}$/.test(hourKey) || typeof text !== 'string') return;
+          if (text.length > 0) {
+            hourlyThoughts[hourKey] = text.slice(0, 3000);
+          }
+        });
+      }
+
+      const normalizedComms = Array.isArray(entry.communications)
+        ? entry.communications
+            .filter((c) => c && typeof c.personName === 'string')
+            .map((c) => ({
+              ...c,
+              feelingsDuring: Array.isArray(c.feelingsDuring)
+                ? c.feelingsDuring.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).slice(0, 20)
+                : [],
+              feelingsAfter: Array.isArray(c.feelingsAfter)
+                ? c.feelingsAfter.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).slice(0, 20)
+                : [],
+            }))
+        : [];
+
+      const normalizedTasks = Array.isArray(entry.tasks)
+        ? entry.tasks
+            .filter((t) => t && typeof t.text === 'string')
+            .map((t) => {
+              const priority =
+                t.priority === 'high' || t.priority === 'medium' || t.priority === 'low'
+                  ? t.priority
+                  : undefined;
+              return priority ? { ...t, priority } : { ...t };
+            })
+        : [];
+
       normalizedEntries[dateKey] = {
         date: entry.date || dateKey,
         mood: entry.mood ?? null,
-        tasks: Array.isArray(entry.tasks) ? entry.tasks : [],
-        communications: Array.isArray(entry.communications) ? entry.communications : [],
+        tasks: normalizedTasks,
+        communications: normalizedComms,
         gratitudes,
         habitLogs,
+        hourlyFeelings,
+        hourlyThoughts,
         journalNote: typeof entry.journalNote === 'string' ? entry.journalNote : '',
         updatedAt: typeof entry.updatedAt === 'string' ? entry.updatedAt : new Date().toISOString(),
       };
     });
   }
 
-  return {
+  return stripDemoSeedData({
     entries: normalizedEntries,
     monthlyHabits: normalizedHabits,
     weeklyReflections:
       parsed.weeklyReflections && typeof parsed.weeklyReflections === 'object'
         ? parsed.weeklyReflections
         : {},
-    version: 2,
-  };
+    version: 3,
+  });
 }
 
 export function loadDiaryState(): DiaryState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) {
-      const seeded = createSeedState();
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(seeded));
-      return seeded;
+      const empty = createEmptyState();
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(empty));
+      return empty;
     }
-    return normalizeDiaryState(JSON.parse(raw));
+    const normalized = normalizeDiaryState(JSON.parse(raw));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+    return normalized;
   } catch {
-    return createSeedState();
+    return createEmptyState();
   }
 }
 
@@ -265,16 +325,17 @@ export function computePeopleStats(
     string,
     {
       name: string;
-      totalMinutes: number;
       interactions: number;
       impactSum: number;
       channelCounts: Record<InteractionChannel, number>;
+      duringCounts: Map<string, number>;
+      afterCounts: Map<string, number>;
       lastDate: string;
       records: Array<{ date: string } & DayEntry['communications'][number]>;
     }
   >();
 
-  let grandTotalMinutes = 0;
+  let grandTotalInteractions = 0;
 
   Object.values(entries).forEach((entry) => {
     if (allowed && !allowed.has(entry.date)) return;
@@ -286,7 +347,6 @@ export function computePeopleStats(
       if (!current) {
         current = {
           name: cleanName,
-          totalMinutes: 0,
           interactions: 0,
           impactSum: 0,
           channelCounts: {
@@ -296,22 +356,35 @@ export function computePeopleStats(
             Message: 0,
             Email: 0,
           },
+          duringCounts: new Map(),
+          afterCounts: new Map(),
           lastDate: entry.date,
           records: [],
         };
         map.set(key, current);
       }
-      current.totalMinutes += comm.durationMinutes;
       current.interactions += 1;
       current.impactSum += comm.moodImpact;
       current.channelCounts[comm.channel] += 1;
+      (comm.feelingsDuring ?? []).forEach((f) => {
+        current!.duringCounts.set(f, (current!.duringCounts.get(f) ?? 0) + 1);
+      });
+      (comm.feelingsAfter ?? []).forEach((f) => {
+        current!.afterCounts.set(f, (current!.afterCounts.get(f) ?? 0) + 1);
+      });
       if (entry.date > current.lastDate) {
         current.lastDate = entry.date;
       }
       current.records.push({ ...comm, date: entry.date });
-      grandTotalMinutes += comm.durationMinutes;
+      grandTotalInteractions += 1;
     });
   });
+
+  const topFromMap = (counts: Map<string, number>, limit = 3): string[] =>
+    Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, limit)
+      .map(([id]) => id);
 
   const stats: PersonStat[] = Array.from(map.values()).map((item) => {
     const channelEntries = Object.entries(item.channelCounts) as Array<
@@ -320,17 +393,18 @@ export function computePeopleStats(
     channelEntries.sort((a, b) => b[1] - a[1]);
     return {
       name: item.name,
-      totalMinutes: item.totalMinutes,
       interactions: item.interactions,
       avgMoodImpact: item.interactions > 0 ? item.impactSum / item.interactions : 0,
-      sharePercent: grandTotalMinutes > 0 ? (item.totalMinutes / grandTotalMinutes) * 100 : 0,
+      sharePercent: grandTotalInteractions > 0 ? (item.interactions / grandTotalInteractions) * 100 : 0,
       topChannel: channelEntries[0][0],
       lastDate: item.lastDate,
+      topFeelingsDuring: topFromMap(item.duringCounts),
+      topFeelingsAfter: topFromMap(item.afterCounts),
       records: item.records.sort((a, b) => (a.date < b.date ? 1 : -1)),
     };
   });
 
-  return stats.sort((a, b) => b.totalMinutes - a.totalMinutes);
+  return stats.sort((a, b) => b.interactions - a.interactions);
 }
 
 export function getDateKeysForRange(range: '7d' | '30d' | 'all'): string[] | undefined {

@@ -1,4 +1,5 @@
 import { Fragment, useMemo, useState } from 'react';
+import { format, parseISO } from 'date-fns';
 import {
   Bar,
   BarChart,
@@ -9,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ChevronDown, ChevronUp, Search, Plus } from 'lucide-react';
+import { ChevronDown, ChevronUp, Plus, Search } from 'lucide-react';
 import {
   CommunicationEntry,
   DayEntry,
@@ -19,13 +20,18 @@ import {
 import { toDateKey } from '../data/seedData';
 import {
   computePeopleStats,
-  formatDuration,
-  formatShortDate,
   formatSignedImpact,
   getDateKeysForRange,
-  getImpactLabel,
   makeId,
 } from '../utils/storage';
+import {
+  localizeChannel,
+  localizeImpact,
+  useLanguage,
+} from '../i18n/LanguageContext';
+import { useTheme } from '../context/ThemeContext';
+import { FeelingPickerModal } from './FeelingPickerModal';
+import { getFeelingLabel, getFeelingTone } from '../data/feelingsCatalog';
 
 interface PeopleViewProps {
   entries: Record<string, DayEntry>;
@@ -36,20 +42,23 @@ interface PeopleViewProps {
 
 const CHANNELS: InteractionChannel[] = ['In person', 'Call', 'Video', 'Message', 'Email'];
 
-const IMPACT_OPTIONS: Array<{ value: MoodImpact; label: string }> = [
-  { value: -2, label: '-2 Draining' },
-  { value: -1, label: '-1 Tense' },
-  { value: 0, label: '0 Neutral' },
-  { value: 1, label: '+1 Energizing' },
-  { value: 2, label: '+2 Uplifting' },
-];
-
 export function PeopleView({
   entries,
   knownPeople,
   onAddConversation,
   onJumpToDay,
 }: PeopleViewProps) {
+  const { lang, dateLocale, isRu } = useLanguage();
+  const { isDark, effectiveColors } = useTheme();
+  const chartColors = {
+    grid: effectiveColors.grid,
+    axis: effectiveColors.inkMuted,
+    label: effectiveColors.ink,
+    cursor: effectiveColors.cursor,
+    positive: effectiveColors.accent,
+    negative: isDark ? '#E07A82' : '#A93F48',
+    neutral: effectiveColors.inkMuted,
+  };
   const [range, setRange] = useState<'7d' | '30d' | 'all'>('30d');
   const [search, setSearch] = useState('');
   const [expandedName, setExpandedName] = useState<string | null>(null);
@@ -58,9 +67,19 @@ export function PeopleView({
   const [logDate, setLogDate] = useState(() => toDateKey(new Date()));
   const [logPerson, setLogPerson] = useState('');
   const [logChannel, setLogChannel] = useState<InteractionChannel>('Call');
-  const [logDuration, setLogDuration] = useState('25');
   const [logImpact, setLogImpact] = useState<MoodImpact>(1);
+  const [logFeelingsDuring, setLogFeelingsDuring] = useState<string[]>([]);
+  const [logFeelingsAfter, setLogFeelingsAfter] = useState<string[]>([]);
+  const [pickerTarget, setPickerTarget] = useState<'during' | 'after' | null>(null);
   const [logNote, setLogNote] = useState('');
+
+  const formatShort = (key: string) => {
+    try {
+      return format(parseISO(key), isRu ? 'd MMM' : 'MMM d', { locale: dateLocale });
+    } catch {
+      return key;
+    }
+  };
 
   const dateKeys = useMemo(() => getDateKeysForRange(range), [range]);
   const allStats = useMemo(() => computePeopleStats(entries, dateKeys), [entries, dateKeys]);
@@ -71,19 +90,23 @@ export function PeopleView({
     return allStats.filter(
       (s) =>
         s.name.toLowerCase().includes(q) ||
-        s.topChannel.toLowerCase().includes(q) ||
-        s.records.some((r) => r.note.toLowerCase().includes(q))
+        localizeChannel(s.topChannel, lang).toLowerCase().includes(q) ||
+        s.records.some(
+          (r) =>
+            r.note.toLowerCase().includes(q) ||
+            (r.feelingsDuring ?? []).some((id) => getFeelingLabel(id, lang).toLowerCase().includes(q)) ||
+            (r.feelingsAfter ?? []).some((id) => getFeelingLabel(id, lang).toLowerCase().includes(q))
+        )
     );
-  }, [allStats, search]);
+  }, [allStats, search, lang]);
 
-  const totalMinutes = allStats.reduce((sum, p) => sum + p.totalMinutes, 0);
   const totalInteractions = allStats.reduce((sum, p) => sum + p.interactions, 0);
   const weightedImpact =
     totalInteractions > 0
       ? allStats.reduce((sum, p) => sum + p.avgMoodImpact * p.interactions, 0) / totalInteractions
       : 0;
 
-  const mostTimePerson = allStats[0] ?? null;
+  const mostFrequentPerson = allStats[0] ?? null;
   const mostUplifting = useMemo(() => {
     if (allStats.length === 0) return null;
     return [...allStats].sort((a, b) => b.avgMoodImpact - a.avgMoodImpact)[0];
@@ -96,10 +119,18 @@ export function PeopleView({
 
   const chartData = allStats.slice(0, 8).map((p) => ({
     name: p.name,
-    minutes: p.totalMinutes,
+    interactions: p.interactions,
     impact: Number(p.avgMoodImpact.toFixed(1)),
-    impactLabel: getImpactLabel(p.avgMoodImpact),
+    impactLabel: localizeImpact(p.avgMoodImpact, lang),
   }));
+
+  const impactOptions: Array<{ value: MoodImpact; label: string }> = [
+    { value: -2, label: `-2 ${localizeImpact(-2, lang)}` },
+    { value: -1, label: `-1 ${localizeImpact(-1, lang)}` },
+    { value: 0, label: `0 ${localizeImpact(0, lang)}` },
+    { value: 1, label: `+1 ${localizeImpact(1, lang)}` },
+    { value: 2, label: `+2 ${localizeImpact(2, lang)}` },
+  ];
 
   const handleQuickLog = (e: React.FormEvent) => {
     e.preventDefault();
@@ -109,13 +140,15 @@ export function PeopleView({
       id: makeId('comm'),
       personName: clean,
       channel: logChannel,
-      durationMinutes: Math.max(1, Math.min(1440, parseInt(logDuration, 10) || 20)),
       moodImpact: logImpact,
+      feelingsDuring: logFeelingsDuring,
+      feelingsAfter: logFeelingsAfter,
       note: logNote.trim(),
     });
     setLogPerson('');
     setLogNote('');
-    setLogDuration('25');
+    setLogFeelingsDuring([]);
+    setLogFeelingsAfter([]);
     setShowQuickLog(false);
   };
 
@@ -124,26 +157,28 @@ export function PeopleView({
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-line">
         <div>
-          <p className="text-xs text-ink-muted">Communication &amp; mood impact</p>
-          <h1 className="font-serif text-3xl sm:text-[34px] font-medium tracking-tight text-ink mt-1 leading-tight">
-            People
+          <p className="text-xs text-ink-muted">
+            {isRu ? 'Общение и влияние на состояние' : 'Communication & mood impact'}
+          </p>
+          <h1 className="font-serif text-[38px] sm:text-[44px] font-semibold tracking-[-0.02em] text-ink mt-1 leading-[1.08]">
+            {isRu ? 'Люди' : 'People'}
           </h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center bg-surface border border-line rounded-lg p-1 gap-0.5">
+          <div className="flex items-center paper-card rounded-xl p-1 gap-0.5">
             {(
               [
-                { id: '7d', label: '7 days' },
-                { id: '30d', label: '30 days' },
-                { id: 'all', label: 'All time' },
+                { id: '7d', label: isRu ? '7 дней' : '7 days' },
+                { id: '30d', label: isRu ? '30 дней' : '30 days' },
+                { id: 'all', label: isRu ? 'Всё время' : 'All time' },
               ] as const
             ).map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setRange(item.id)}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer ${
                   range === item.id
                     ? 'bg-spruce-soft text-spruce'
                     : 'text-ink-secondary hover:text-ink'
@@ -156,10 +191,10 @@ export function PeopleView({
           <button
             type="button"
             onClick={() => setShowQuickLog((prev) => !prev)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-spruce text-white hover:bg-spruce-hover whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-spruce text-on-spruce hover:bg-spruce-hover whitespace-nowrap cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Log conversation</span>
+            <span>{isRu ? 'Добавить общение' : 'Log conversation'}</span>
           </button>
         </div>
       </div>
@@ -168,10 +203,12 @@ export function PeopleView({
       {showQuickLog && (
         <form
           onSubmit={handleQuickLog}
-          className="bg-surface border border-line rounded-xl p-6 space-y-4"
+          className="paper-card rounded-2xl p-6 space-y-4"
         >
-          <h2 className="font-serif text-lg font-medium text-ink">Log a conversation</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <h2 className="font-serif text-lg font-medium text-ink">
+            {isRu ? 'Записать общение' : 'Log a conversation'}
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <input
               type="date"
               value={logDate}
@@ -184,7 +221,7 @@ export function PeopleView({
               required
               value={logPerson}
               onChange={(e) => setLogPerson(e.target.value)}
-              placeholder="Person's name"
+              placeholder={isRu ? 'Имя человека' : "Person's name"}
               className="text-sm text-ink placeholder:text-ink-muted bg-canvas border border-line rounded-lg px-3 py-2 focus:bg-surface focus:border-spruce outline-none"
             />
             <datalist id="people-view-datalist">
@@ -199,37 +236,118 @@ export function PeopleView({
             >
               {CHANNELS.map((c) => (
                 <option key={c} value={c}>
-                  {c}
+                  {localizeChannel(c, lang)}
                 </option>
               ))}
             </select>
-            <input
-              type="number"
-              min={1}
-              max={1440}
-              value={logDuration}
-              onChange={(e) => setLogDuration(e.target.value)}
-              placeholder="Minutes"
-              className="text-sm font-mono tabular-nums text-ink bg-canvas border border-line rounded-lg px-3 py-2 focus:bg-surface focus:border-spruce outline-none"
-            />
             <select
               value={logImpact}
               onChange={(e) => setLogImpact(Number(e.target.value) as MoodImpact)}
               className="text-sm text-ink bg-canvas border border-line rounded-lg px-3 py-2 focus:bg-surface focus:border-spruce outline-none"
             >
-              {IMPACT_OPTIONS.map((o) => (
+              {impactOptions.map((o) => (
                 <option key={o.value} value={o.value}>
                   {o.label}
                 </option>
               ))}
             </select>
           </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={() => setPickerTarget('during')}
+                className="w-full text-left text-xs text-ink-secondary bg-canvas border border-line rounded-xl px-3 py-2.5 hover:border-line-strong hover:text-ink cursor-pointer flex items-center justify-between gap-2"
+              >
+                <span className="truncate">
+                  {logFeelingsDuring.length === 0
+                    ? isRu
+                      ? 'Чувства во время общения…'
+                      : 'Feelings during…'
+                    : isRu
+                      ? `Во время: выбрано ${logFeelingsDuring.length}`
+                      : `During: ${logFeelingsDuring.length} selected`}
+                </span>
+                <Plus className="w-3.5 h-3.5 shrink-0 text-ink-muted" />
+              </button>
+              {logFeelingsDuring.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {logFeelingsDuring.map((fId) => {
+                    const tone = getFeelingTone(fId);
+                    return (
+                      <button
+                        key={fId}
+                        type="button"
+                        onClick={() => setLogFeelingsDuring((p) => p.filter((x) => x !== fId))}
+                        className={`text-[11px] px-2 py-0.5 rounded-md border cursor-pointer ${
+                          tone === 'positive'
+                            ? 'bg-spruce-soft text-spruce border-spruce/25'
+                            : tone === 'heavy'
+                              ? 'bg-rose-soft text-rose-muted border-rose-muted/25'
+                              : 'bg-surface-subtle text-ink border-line'
+                        }`}
+                      >
+                        {getFeelingLabel(fId, lang)} ×
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={() => setPickerTarget('after')}
+                className="w-full text-left text-xs text-ink-secondary bg-canvas border border-line rounded-xl px-3 py-2.5 hover:border-line-strong hover:text-ink cursor-pointer flex items-center justify-between gap-2"
+              >
+                <span className="truncate">
+                  {logFeelingsAfter.length === 0
+                    ? isRu
+                      ? 'Чувства после общения…'
+                      : 'Feelings after…'
+                    : isRu
+                      ? `После: выбрано ${logFeelingsAfter.length}`
+                      : `After: ${logFeelingsAfter.length} selected`}
+                </span>
+                <Plus className="w-3.5 h-3.5 shrink-0 text-ink-muted" />
+              </button>
+              {logFeelingsAfter.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {logFeelingsAfter.map((fId) => {
+                    const tone = getFeelingTone(fId);
+                    return (
+                      <button
+                        key={fId}
+                        type="button"
+                        onClick={() => setLogFeelingsAfter((p) => p.filter((x) => x !== fId))}
+                        className={`text-[11px] px-2 py-0.5 rounded-md border cursor-pointer ${
+                          tone === 'positive'
+                            ? 'bg-spruce-soft text-spruce border-spruce/25'
+                            : tone === 'heavy'
+                              ? 'bg-rose-soft text-rose-muted border-rose-muted/25'
+                              : 'bg-surface-subtle text-ink border-line'
+                        }`}
+                      >
+                        {getFeelingLabel(fId, lang)} ×
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
           <div className="flex flex-col sm:flex-row gap-3">
             <input
               type="text"
               value={logNote}
               onChange={(e) => setLogNote(e.target.value)}
-              placeholder="Short note on the conversation (optional)"
+              placeholder={
+                isRu
+                  ? 'Короткая заметка об общении (необязательно)'
+                  : 'Short note on the conversation (optional)'
+              }
               className="flex-1 text-sm text-ink placeholder:text-ink-muted bg-canvas border border-line rounded-lg px-3 py-2 focus:bg-surface focus:border-spruce outline-none"
             />
             <div className="flex items-center gap-2 justify-end">
@@ -238,13 +356,13 @@ export function PeopleView({
                 onClick={() => setShowQuickLog(false)}
                 className="px-3.5 py-2 rounded-lg text-xs font-medium text-ink-secondary hover:bg-surface-subtle cursor-pointer"
               >
-                Cancel
+                {isRu ? 'Отмена' : 'Cancel'}
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-lg text-xs font-medium bg-spruce text-white hover:bg-spruce-hover cursor-pointer"
+                className="px-4 py-2 rounded-xl text-xs font-medium bg-spruce text-on-spruce hover:bg-spruce-hover cursor-pointer"
               >
-                Save
+                {isRu ? 'Сохранить' : 'Save'}
               </button>
             </div>
           </div>
@@ -252,89 +370,109 @@ export function PeopleView({
       )}
 
       {/* Brief Analysis Strip */}
-      <section className="grid grid-cols-1 md:grid-cols-3 bg-surface border border-line rounded-xl divide-y md:divide-y-0 md:divide-x divide-line">
+      <section className="grid grid-cols-1 md:grid-cols-3 paper-card rounded-2xl divide-y md:divide-y-0 md:divide-x divide-line overflow-hidden">
         <div className="p-5 space-y-1">
-          <p className="text-xs text-ink-muted">Most time spent with</p>
-          <p className="font-serif text-xl font-medium text-ink">
-            {mostTimePerson ? mostTimePerson.name : 'No logs yet'}
+          <p className="text-xs text-ink-muted">
+            {isRu ? 'Чаще всего общались' : 'Most frequent'}
           </p>
-          {mostTimePerson && (
+          <p className="font-serif text-xl font-medium text-ink">
+            {mostFrequentPerson ? mostFrequentPerson.name : isRu ? 'Пока нет записей' : 'No logs yet'}
+          </p>
+          {mostFrequentPerson && (
             <p className="text-xs text-ink-secondary font-mono tabular-nums">
-              {formatDuration(mostTimePerson.totalMinutes)} · {Math.round(mostTimePerson.sharePercent)}% of time
+              {isRu ? `диалогов: ${mostFrequentPerson.interactions}` : `${mostFrequentPerson.interactions} talks`} ·{' '}
+              {Math.round(mostFrequentPerson.sharePercent)}%
             </p>
           )}
         </div>
         <div className="p-5 space-y-1">
-          <p className="text-xs text-ink-muted">Most uplifting energy</p>
+          <p className="text-xs text-ink-muted">
+            {isRu ? 'Самое светлое общение' : 'Most uplifting energy'}
+          </p>
           <p className="font-serif text-xl font-medium text-spruce">
-            {mostUplifting ? mostUplifting.name : 'No logs yet'}
+            {mostUplifting ? mostUplifting.name : isRu ? 'Пока нет записей' : 'No logs yet'}
           </p>
           {mostUplifting && (
             <p className="text-xs text-ink-secondary font-mono tabular-nums">
-              {formatSignedImpact(mostUplifting.avgMoodImpact)} avg · {getImpactLabel(mostUplifting.avgMoodImpact)}
+              {formatSignedImpact(mostUplifting.avgMoodImpact)} ·{' '}
+              {localizeImpact(mostUplifting.avgMoodImpact, lang)}
             </p>
           )}
         </div>
         <div className="p-5 space-y-1">
-          <p className="text-xs text-ink-muted">Watch your energy with</p>
+          <p className="text-xs text-ink-muted">
+            {isRu ? 'Берегите энергию с' : 'Watch your energy with'}
+          </p>
           <p className="font-serif text-xl font-medium text-ink">
             {mostDraining ? (
               <span className="text-rose-muted">{mostDraining.name}</span>
+            ) : isRu ? (
+              'Всё спокойно'
             ) : (
               'All balanced'
             )}
           </p>
           <p className="text-xs text-ink-secondary font-mono tabular-nums">
             {mostDraining
-              ? `${formatSignedImpact(mostDraining.avgMoodImpact)} avg · ${getImpactLabel(mostDraining.avgMoodImpact)}`
+              ? `${formatSignedImpact(mostDraining.avgMoodImpact)} · ${localizeImpact(
+                  mostDraining.avgMoodImpact,
+                  lang
+                )}`
               : totalInteractions > 0
-                ? `${formatSignedImpact(weightedImpact)} overall avg mood impact`
-                : 'Log conversations to compare'}
+                ? `${formatSignedImpact(weightedImpact)} ${isRu ? 'в среднем' : 'overall avg'}`
+                : isRu
+                  ? 'Добавьте диалоги для сравнения'
+                  : 'Log conversations to compare'}
           </p>
         </div>
       </section>
 
       {allStats.length === 0 ? (
-        <div className="bg-surface border border-line rounded-xl p-10 text-center space-y-3">
-          <p className="font-serif text-xl text-ink">No conversations in this window</p>
+        <div className="paper-card rounded-2xl p-10 text-center space-y-3">
+          <p className="font-serif text-2xl font-semibold text-ink">
+            {isRu ? 'За этот период диалогов нет' : 'No conversations in this window'}
+          </p>
           <p className="text-sm text-ink-secondary max-w-md mx-auto">
-            Log who you talked with and how each exchange affected your mood to see clear patterns
-            here.
+            {isRu
+              ? 'Отмечайте, с кем вы общались и как разговор повлиял на ваше настроение — здесь появится наглядная картина.'
+              : 'Log who you talked with and how each exchange affected your mood to see clear patterns here.'}
           </p>
           <button
             type="button"
             onClick={() => setShowQuickLog(true)}
-            className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium bg-spruce text-white hover:bg-spruce-hover cursor-pointer"
+            className="mt-2 inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-medium bg-spruce text-on-spruce hover:bg-spruce-hover cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>Log first conversation</span>
+            <span>{isRu ? 'Записать первый диалог' : 'Log first conversation'}</span>
           </button>
         </div>
       ) : (
         <>
           {/* Horizontal Bar Chart */}
-          <section className="bg-surface border border-line rounded-xl p-6 space-y-4">
+          <section className="paper-card rounded-2xl p-6 space-y-4">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div>
-                <h2 className="font-serif text-xl font-medium text-ink">
-                  Time spent &amp; mood impact
+                <h2 className="font-serif text-[26px] font-semibold tracking-[-0.015em] text-ink leading-tight">
+                  {isRu ? 'Частота общения и влияние на настроение' : 'Conversations & mood impact'}
                 </h2>
                 <p className="text-xs text-ink-muted mt-0.5 font-mono tabular-nums">
-                  {formatDuration(totalMinutes)} across {totalInteractions} conversations
+                  {isRu
+                    ? `диалогов: ${totalInteractions}`
+                    : `${totalInteractions} ${totalInteractions === 1 ? 'conversation' : 'conversations'}`}
                 </p>
               </div>
               <div className="flex items-center gap-4 text-xs text-ink-muted">
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-sm bg-spruce" />
-                  Positive
+                  {isRu ? 'В плюс' : 'Positive'}
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-sm bg-ink-muted" />
-                  Neutral
+                  {isRu ? 'Нейтрально' : 'Neutral'}
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-sm bg-rose-muted" />
-                  Draining
+                  {isRu ? 'Выматывает' : 'Draining'}
                 </span>
               </div>
             </div>
@@ -346,37 +484,37 @@ export function PeopleView({
                   layout="vertical"
                   margin={{ top: 4, right: 24, bottom: 4, left: 16 }}
                 >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E6EC" horizontal={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke={chartColors.grid} horizontal={false} />
                   <XAxis
                     type="number"
-                    tick={{ fontSize: 11, fill: '#64748B', fontFamily: 'IBM Plex Mono' }}
-                    tickFormatter={(v) => `${v}m`}
-                    axisLine={{ stroke: '#E2E6EC' }}
+                    allowDecimals={false}
+                    tick={{ fontSize: 11, fill: chartColors.axis, fontFamily: 'JetBrains Mono' }}
+                    axisLine={{ stroke: chartColors.grid }}
                     tickLine={false}
                   />
                   <YAxis
                     type="category"
                     dataKey="name"
                     width={105}
-                    tick={{ fontSize: 12, fill: '#0F172A' }}
+                    tick={{ fontSize: 12, fill: chartColors.label }}
                     axisLine={false}
                     tickLine={false}
                   />
                   <Tooltip
-                    cursor={{ fill: '#F0F2F5' }}
+                    cursor={{ fill: chartColors.cursor }}
                     content={({ active, payload }) => {
                       if (!active || !payload?.length) return null;
                       const d = payload[0].payload as {
                         name: string;
-                        minutes: number;
+                        interactions: number;
                         impact: number;
                         impactLabel: string;
                       };
                       return (
-                        <div className="bg-surface border border-line rounded-lg px-3 py-2 text-xs shadow-sm">
+                        <div className="paper-float rounded-xl px-3.5 py-2.5 text-xs">
                           <p className="font-medium text-ink">{d.name}</p>
                           <p className="text-ink-secondary font-mono tabular-nums mt-0.5">
-                            {formatDuration(d.minutes)} total
+                            {isRu ? `Диалогов: ${d.interactions}` : `${d.interactions} talks`}
                           </p>
                           <p
                             className={`font-mono tabular-nums mt-0.5 ${
@@ -393,16 +531,16 @@ export function PeopleView({
                       );
                     }}
                   />
-                  <Bar dataKey="minutes" radius={[0, 4, 4, 0]} barSize={20}>
+                  <Bar dataKey="interactions" radius={[0, 6, 6, 0]} barSize={20}>
                     {chartData.map((entry) => (
                       <Cell
                         key={entry.name}
                         fill={
                           entry.impact >= 0.35
-                            ? '#1D5C4E'
+                            ? chartColors.positive
                             : entry.impact <= -0.35
-                              ? '#B84A4A'
-                              : '#64748B'
+                              ? chartColors.negative
+                              : chartColors.neutral
                         }
                       />
                     ))}
@@ -413,16 +551,18 @@ export function PeopleView({
           </section>
 
           {/* Directory Table */}
-          <section className="bg-surface border border-line rounded-xl overflow-hidden">
+          <section className="paper-card rounded-2xl overflow-hidden">
             <div className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-line">
-              <h2 className="font-serif text-xl font-medium text-ink">Breakdown by person</h2>
+              <h2 className="font-serif text-[26px] font-semibold tracking-[-0.015em] text-ink leading-tight">
+                {isRu ? 'Разбор по людям' : 'Breakdown by person'}
+              </h2>
               <div className="relative w-full sm:w-64">
                 <Search className="w-3.5 h-3.5 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Filter people or notes..."
+                  placeholder={isRu ? 'Поиск людей или заметок…' : 'Filter people or notes...'}
                   className="w-full text-xs text-ink placeholder:text-ink-muted bg-canvas border border-line rounded-lg pl-8 pr-3 py-2 focus:bg-surface focus:border-spruce outline-none"
                 />
               </div>
@@ -432,14 +572,19 @@ export function PeopleView({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-line text-xs text-ink-muted font-medium">
-                    <th className="py-3 pl-6 pr-3 font-medium">Person</th>
-                    <th className="py-3 px-3 font-medium text-right">Time</th>
-                    <th className="py-3 px-3 font-medium text-right hidden sm:table-cell">Share</th>
-                    <th className="py-3 px-3 font-medium text-right hidden md:table-cell">Logs</th>
-                    <th className="py-3 px-3 font-medium hidden md:table-cell">Primary channel</th>
-                    <th className="py-3 px-3 font-medium text-right">Mood impact</th>
+                    <th className="py-3 pl-6 pr-3 font-medium">{isRu ? 'Человек' : 'Person'}</th>
+                    <th className="py-3 px-3 font-medium text-right">{isRu ? 'Диалогов' : 'Talks'}</th>
+                    <th className="py-3 px-3 font-medium text-right hidden sm:table-cell">
+                      {isRu ? 'Доля' : 'Share'}
+                    </th>
+                    <th className="py-3 px-3 font-medium hidden md:table-cell">
+                      {isRu ? 'Формат' : 'Primary channel'}
+                    </th>
+                    <th className="py-3 px-3 font-medium text-right">
+                      {isRu ? 'Влияние' : 'Mood impact'}
+                    </th>
                     <th className="py-3 pl-3 pr-6 font-medium text-right w-10">
-                      <span className="sr-only">Expand</span>
+                      <span className="sr-only">{isRu ? 'Раскрыть' : 'Expand'}</span>
                     </th>
                   </tr>
                 </thead>
@@ -462,16 +607,13 @@ export function PeopleView({
                             {person.name}
                           </td>
                           <td className="py-3.5 px-3 text-xs font-mono tabular-nums text-ink text-right whitespace-nowrap">
-                            {formatDuration(person.totalMinutes)}
+                            {person.interactions}
                           </td>
                           <td className="py-3.5 px-3 text-xs font-mono tabular-nums text-ink-muted text-right hidden sm:table-cell whitespace-nowrap">
                             {Math.round(person.sharePercent)}%
                           </td>
-                          <td className="py-3.5 px-3 text-xs font-mono tabular-nums text-ink-muted text-right hidden md:table-cell whitespace-nowrap">
-                            {person.interactions}
-                          </td>
                           <td className="py-3.5 px-3 text-xs text-ink-secondary hidden md:table-cell whitespace-nowrap">
-                            {person.topChannel}
+                            {localizeChannel(person.topChannel, lang)}
                           </td>
                           <td
                             className={`py-3.5 px-3 text-xs font-medium text-right whitespace-nowrap ${impactColor}`}
@@ -480,7 +622,7 @@ export function PeopleView({
                               {formatSignedImpact(person.avgMoodImpact)}
                             </span>{' '}
                             <span className="hidden sm:inline">
-                              {getImpactLabel(person.avgMoodImpact)}
+                              {localizeImpact(person.avgMoodImpact, lang)}
                             </span>
                           </td>
                           <td className="py-3.5 pl-2 pr-5 text-right">
@@ -490,11 +632,7 @@ export function PeopleView({
                                 e.stopPropagation();
                                 setExpandedName(isExpanded ? null : person.name);
                               }}
-                              aria-label={
-                                isExpanded
-                                  ? `Collapse ${person.name} history`
-                                  : `Expand ${person.name} history`
-                              }
+                              aria-label={isExpanded ? 'Collapse' : 'Expand'}
                               className="p-1 text-ink-muted hover:text-ink cursor-pointer"
                             >
                               {isExpanded ? (
@@ -508,9 +646,11 @@ export function PeopleView({
 
                         {isExpanded && (
                           <tr className="bg-canvas/60">
-                            <td colSpan={7} className="px-6 py-4 space-y-3">
+                            <td colSpan={6} className="px-6 py-4 space-y-3">
                               <p className="text-xs text-ink-muted">
-                                Recent interactions · Last spoken {formatShortDate(person.lastDate)}
+                                {isRu
+                                  ? `Последние встречи · последний раз: ${formatShort(person.lastDate)}`
+                                  : `Recent interactions · Last spoken ${formatShort(person.lastDate)}`}
                               </p>
                               <ul className="divide-y divide-line">
                                 {person.records.map((rec) => (
@@ -525,12 +665,32 @@ export function PeopleView({
                                           onClick={() => onJumpToDay(rec.date)}
                                           className="font-mono tabular-nums text-spruce hover:underline cursor-pointer"
                                         >
-                                          {formatShortDate(rec.date)}
+                                          {formatShort(rec.date)}
                                         </button>
                                         <span className="text-ink-muted">
-                                          {rec.channel} · {formatDuration(rec.durationMinutes)}
+                                          {localizeChannel(rec.channel, lang)}
                                         </span>
                                       </div>
+                                      {(rec.feelingsDuring?.length ?? 0) > 0 && (
+                                        <p className="text-ink-secondary">
+                                          <span className="text-ink-muted">
+                                            {isRu ? 'Во время: ' : 'During: '}
+                                          </span>
+                                          {(rec.feelingsDuring ?? [])
+                                            .map((id) => getFeelingLabel(id, lang))
+                                            .join(', ')}
+                                        </p>
+                                      )}
+                                      {(rec.feelingsAfter?.length ?? 0) > 0 && (
+                                        <p className="text-ink-secondary">
+                                          <span className="text-ink-muted">
+                                            {isRu ? 'После: ' : 'After: '}
+                                          </span>
+                                          {(rec.feelingsAfter ?? [])
+                                            .map((id) => getFeelingLabel(id, lang))
+                                            .join(', ')}
+                                        </p>
+                                      )}
                                       {rec.note && (
                                         <p className="text-ink-secondary leading-relaxed">
                                           {rec.note}
@@ -547,7 +707,7 @@ export function PeopleView({
                                       }`}
                                     >
                                       {rec.moodImpact > 0 ? `+${rec.moodImpact}` : rec.moodImpact}{' '}
-                                      {getImpactLabel(rec.moodImpact)}
+                                      {localizeImpact(rec.moodImpact, lang)}
                                     </span>
                                   </li>
                                 ))}
@@ -564,6 +724,26 @@ export function PeopleView({
           </section>
         </>
       )}
+
+      <FeelingPickerModal
+        open={pickerTarget !== null}
+        title={
+          pickerTarget === 'during'
+            ? isRu
+              ? 'Чувства во время общения'
+              : 'Feelings during'
+            : isRu
+              ? 'Чувства после общения'
+              : 'Feelings after'
+        }
+        subtitle={logPerson.trim() || (isRu ? 'К этому человеку' : 'Toward this person')}
+        selected={pickerTarget === 'during' ? logFeelingsDuring : logFeelingsAfter}
+        onChange={(next) => {
+          if (pickerTarget === 'during') setLogFeelingsDuring(next);
+          else if (pickerTarget === 'after') setLogFeelingsAfter(next);
+        }}
+        onClose={() => setPickerTarget(null)}
+      />
     </div>
   );
 }

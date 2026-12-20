@@ -1,25 +1,28 @@
 import { useEffect, useState } from 'react';
-import { addMonths, format, isSameMonth, subMonths } from 'date-fns';
+import { addMonths, format, isSameMonth, parseISO, subMonths } from 'date-fns';
 import {
+  ArrowUpRight,
   Check,
   ChevronLeft,
   ChevronRight,
-  X,
-  ArrowUpRight,
+  ListPlus,
   Pencil,
   Plus,
   Trash2,
+  X,
 } from 'lucide-react';
 import { DayEntry, HabitStatus, MonthlyHabit } from '../types/diary';
-import { HABIT_PRESETS, toDateKey, toMonthKey } from '../data/seedData';
+import { toDateKey, toMonthKey } from '../data/seedData';
+import { ALL_HABIT_SUGGESTIONS, HabitSuggestionItem } from '../data/habitSuggestions';
 import {
   computeMonthHabitStats,
-  formatLongDate,
   getDayHabitLog,
   getMonthCalendarDates,
   makeId,
 } from '../utils/storage';
 import { playClickSound, playUncheckSound } from '../utils/feedback';
+import { HabitSuggestionsModal } from './HabitSuggestionsModal';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface MonthlyHabitViewProps {
   monthDate: Date;
@@ -33,7 +36,8 @@ interface MonthlyHabitViewProps {
   onJumpToDay: (dateKey: string) => void;
 }
 
-const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const WEEKDAYS_EN = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const WEEKDAYS_RU = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 
 export function MonthlyHabitView({
   monthDate,
@@ -46,9 +50,11 @@ export function MonthlyHabitView({
   onSetDayHabit,
   onJumpToDay,
 }: MonthlyHabitViewProps) {
+  const { dateLocale, isRu } = useLanguage();
   const monthKey = toMonthKey(monthDate);
   const todayKey = toDateKey(new Date());
   const calendarDates = getMonthCalendarDates(monthDate);
+  const weekdays = isRu ? WEEKDAYS_RU : WEEKDAYS_EN;
 
   const [activeHabitId, setActiveHabitId] = useState<string>(habits[0]?.id ?? '');
   const [selectedDayKey, setSelectedDayKey] = useState<string>(() => {
@@ -61,9 +67,9 @@ export function MonthlyHabitView({
   const [draftIntention, setDraftIntention] = useState('');
   const [draftCue, setDraftCue] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [showIdeasModal, setShowIdeasModal] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
 
-  // Keep activeHabitId valid when switching months or adding/removing habits
   useEffect(() => {
     if (habits.length === 0) {
       setActiveHabitId('');
@@ -81,6 +87,16 @@ export function MonthlyHabitView({
   const selectedLog = activeHabit
     ? getDayHabitLog(entries[selectedDayKey], activeHabit.id)
     : { status: 'unmarked' as HabitStatus, note: '' };
+
+  const formatDayLabel = (key: string) => {
+    try {
+      return format(parseISO(key), isRu ? 'EEEE, d MMMM yyyy' : 'EEEE, MMMM d, yyyy', {
+        locale: dateLocale,
+      });
+    } catch {
+      return key;
+    }
+  };
 
   const openAddForm = () => {
     setDraftTitle('');
@@ -142,9 +158,41 @@ export function MonthlyHabitView({
     setFormMode('closed');
   };
 
-  const unusedPresets = HABIT_PRESETS.filter(
-    (p) => !habits.some((h) => h.title.toLowerCase() === p.title.toLowerCase())
-  );
+  const handleAddSuggestion = (item: HabitSuggestionItem) => {
+    const newHabit: MonthlyHabit = {
+      id: makeId('habit'),
+      monthKey,
+      title: isRu ? item.titleRu : item.titleEn,
+      intention: isRu ? item.intentionRu : item.intentionEn,
+      cue: isRu ? item.cueRu : item.cueEn,
+    };
+    onAddHabit(monthKey, newHabit);
+    setActiveHabitId(newHabit.id);
+    setFormMode('closed');
+  };
+
+  const QUICK_STARTER_IDS = new Set([
+    'hab_read_20',
+    'hab_walk',
+    'hab_sport',
+    'hab_yoga',
+    'hab_meditation',
+    'hab_study_20',
+    'hab_stretch',
+  ]);
+
+  const quickPresets = ALL_HABIT_SUGGESTIONS.filter((item) => QUICK_STARTER_IDS.has(item.id));
+  const unusedPresets = quickPresets.filter((p) => {
+    const title = isRu ? p.titleRu : p.titleEn;
+    return !habits.some(
+      (h) =>
+        h.title.toLowerCase() === title.toLowerCase() ||
+        h.title.toLowerCase() === p.titleEn.toLowerCase() ||
+        h.title.toLowerCase() === p.titleRu.toLowerCase()
+    );
+  });
+
+  const dayUnit = isRu ? 'д' : 'd';
 
   return (
     <div className="space-y-6">
@@ -152,46 +200,56 @@ export function MonthlyHabitView({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-line">
         <div>
           <p className="text-xs text-ink-muted font-mono tabular-nums">
-            {habits.length} {habits.length === 1 ? 'habit' : 'habits'} tracked
+            {isRu
+              ? `Привычек: ${habits.length}`
+              : `${habits.length} ${habits.length === 1 ? 'habit' : 'habits'} tracked`}
           </p>
-          <h1 className="font-serif text-3xl sm:text-[34px] font-medium tracking-tight text-ink mt-1 leading-tight">
-            {format(monthDate, 'MMMM yyyy')}
+          <h1 className="font-serif text-[38px] sm:text-[44px] font-semibold tracking-[-0.02em] text-ink mt-1 leading-[1.08] capitalize">
+            {format(monthDate, 'LLLL yyyy', { locale: dateLocale })}
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-          <div className="flex items-center bg-surface border border-line rounded-lg p-0.5">
+          <div className="flex items-center paper-card rounded-xl p-0.5">
             <button
               type="button"
               onClick={() => handleMonthSwitch(subMonths(monthDate, 1))}
-              className="p-2 rounded-md text-ink-secondary hover:text-ink hover:bg-surface-subtle cursor-pointer"
-              aria-label="Previous month"
+              className="p-2 rounded-lg text-ink-secondary hover:text-ink hover:bg-surface-subtle cursor-pointer"
+              aria-label={isRu ? 'Предыдущий месяц' : 'Previous month'}
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
-            <span className="px-3 text-xs font-mono tabular-nums text-ink whitespace-nowrap">
-              {format(monthDate, 'MMM yyyy')}
+            <span className="px-3 text-xs font-mono tabular-nums text-ink whitespace-nowrap capitalize">
+              {format(monthDate, 'LLL yyyy', { locale: dateLocale })}
             </span>
             <button
               type="button"
               onClick={() => handleMonthSwitch(addMonths(monthDate, 1))}
-              className="p-2 rounded-md text-ink-secondary hover:text-ink hover:bg-surface-subtle cursor-pointer"
-              aria-label="Next month"
+              className="p-2 rounded-lg text-ink-secondary hover:text-ink hover:bg-surface-subtle cursor-pointer"
+              aria-label={isRu ? 'Следующий месяц' : 'Next month'}
             >
               <ChevronRight className="w-4 h-4" />
             </button>
           </div>
           <button
             type="button"
+            onClick={() => setShowIdeasModal(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-surface-subtle text-ink hover:bg-line/70 whitespace-nowrap cursor-pointer"
+          >
+            <ListPlus className="w-3.5 h-3.5" />
+            <span>{isRu ? 'Идеи привычек' : 'Habit ideas'}</span>
+          </button>
+          <button
+            type="button"
             onClick={openAddForm}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-spruce text-white hover:bg-spruce-hover whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-spruce text-on-spruce hover:bg-spruce-hover whitespace-nowrap cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Add habit</span>
+            <span>{isRu ? 'Добавить привычку' : 'Add habit'}</span>
           </button>
         </div>
       </div>
 
-      {/* Habit selector tabs (when 1+ habits exist) */}
+      {/* Habit selector tabs */}
       {habits.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
           {habits.map((h) => {
@@ -214,7 +272,8 @@ export function MonthlyHabitView({
               >
                 <span className="truncate max-w-[180px]">{h.title}</span>
                 <span className="font-mono tabular-nums text-[11px] opacity-80">
-                  {hStats.done}d
+                  {hStats.done}
+                  {dayUnit}
                 </span>
               </button>
             );
@@ -223,19 +282,21 @@ export function MonthlyHabitView({
       )}
 
       {/* Editorial Habit Spotlight / Add or Edit Form */}
-      <section className="bg-surface border border-line rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
-        <div className="lg:col-span-4 relative min-h-[190px] bg-surface-subtle">
+      <section className="paper-card rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
+        <div className="lg:col-span-4 relative min-h-[210px] bg-surface-subtle">
           {!imgFailed ? (
             <img
-              src="/src/assets/images/habit_month_still_1797778391285.jpg"
-              alt="Eucalyptus sprig in a matte stoneware vase"
+              src="/src/assets/images/habit_still_mineral_1797806360999.jpg"
+              alt={isRu ? 'Веточка эвкалипта в матовой керамической вазе' : 'Eucalyptus sprig in a matte mineral stoneware vase'}
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
               className="w-full h-full object-cover lg:absolute lg:inset-0"
             />
           ) : (
             <div className="w-full h-full flex items-center justify-center p-6 text-center text-xs text-ink-muted bg-gradient-to-br from-spruce-soft to-surface-subtle">
-              Deliberate habits, practiced calmly each day.
+              {isRu
+                ? 'Осознанные привычки — шаг за шагом каждый день.'
+                : 'Deliberate habits, practiced calmly each day.'}
             </div>
           )}
         </div>
@@ -244,10 +305,14 @@ export function MonthlyHabitView({
           {formMode !== 'closed' ? (
             <form onSubmit={handleSave} className="space-y-4">
               <div className="flex items-baseline justify-between gap-2">
-                <h2 className="font-serif text-xl font-medium text-ink">
+                <h2 className="font-serif text-[26px] font-semibold tracking-[-0.015em] text-ink leading-tight">
                   {formMode === 'edit'
-                    ? 'Edit habit'
-                    : `Add a habit for ${format(monthDate, 'MMMM')}`}
+                    ? isRu
+                      ? 'Редактировать привычку'
+                      : 'Edit habit'
+                    : isRu
+                      ? `Новая привычка на ${format(monthDate, 'LLLL', { locale: dateLocale })}`
+                      : `Add a habit for ${format(monthDate, 'MMMM', { locale: dateLocale })}`}
                 </h2>
                 {habits.length > 0 && (
                   <button
@@ -255,14 +320,14 @@ export function MonthlyHabitView({
                     onClick={() => setFormMode('closed')}
                     className="text-xs text-ink-muted hover:text-ink cursor-pointer"
                   >
-                    Cancel
+                    {isRu ? 'Отмена' : 'Cancel'}
                   </button>
                 )}
               </div>
 
               <div className="space-y-1.5">
                 <label htmlFor="habit-title" className="text-xs font-medium text-ink-secondary">
-                  Habit focus
+                  {isRu ? 'Название привычки' : 'Habit focus'}
                 </label>
                 <input
                   id="habit-title"
@@ -270,7 +335,11 @@ export function MonthlyHabitView({
                   required
                   value={draftTitle}
                   onChange={(e) => setDraftTitle(e.target.value)}
-                  placeholder="e.g., Don't over share, Read 20 pages, No caffeine after 2 pm"
+                  placeholder={
+                    isRu
+                      ? 'Например: Читать 20 минут, Йога, Медитация…'
+                      : 'e.g., Read 20 minutes, Yoga, Meditation...'
+                  }
                   className="w-full text-sm text-ink placeholder:text-ink-muted bg-canvas border border-line rounded-lg px-3.5 py-2.5 focus:bg-surface focus:border-spruce outline-none"
                 />
               </div>
@@ -278,64 +347,97 @@ export function MonthlyHabitView({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <label htmlFor="habit-intention" className="text-xs font-medium text-ink-secondary">
-                    Why this matters
+                    {isRu ? 'Зачем это важно' : 'Why this matters'}
                   </label>
                   <input
                     id="habit-intention"
                     type="text"
                     value={draftIntention}
                     onChange={(e) => setDraftIntention(e.target.value)}
-                    placeholder="What calm or growth this protects..."
+                    placeholder={
+                      isRu
+                        ? 'Какое спокойствие или рост это даёт…'
+                        : 'What calm or growth this protects...'
+                    }
                     className="w-full text-sm text-ink placeholder:text-ink-muted bg-canvas border border-line rounded-lg px-3.5 py-2 focus:bg-surface focus:border-spruce outline-none"
                   />
                 </div>
                 <div className="space-y-1.5">
                   <label htmlFor="habit-cue" className="text-xs font-medium text-ink-secondary">
-                    Daily reminder cue
+                    {isRu ? 'Ежедневное напоминание' : 'Daily reminder cue'}
                   </label>
                   <input
                     id="habit-cue"
                     type="text"
                     value={draftCue}
                     onChange={(e) => setDraftCue(e.target.value)}
-                    placeholder="e.g., Pause one breath before answering"
+                    placeholder={
+                      isRu
+                        ? 'Например: Один вдох перед ответом'
+                        : 'e.g., Pause one breath before answering'
+                    }
                     className="w-full text-sm text-ink placeholder:text-ink-muted bg-canvas border border-line rounded-lg px-3.5 py-2 focus:bg-surface focus:border-spruce outline-none"
                   />
                 </div>
               </div>
 
-              {(unusedPresets.length > 0 || formMode === 'edit') && (
-                <div className="space-y-2 pt-1">
-                  <span className="text-xs text-ink-muted block">Or start from an example:</span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(formMode === 'add' ? unusedPresets : HABIT_PRESETS).map((preset) => (
+              <div className="space-y-2 pt-1">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="text-xs text-ink-muted">
+                    {isRu ? 'Популярные идеи:' : 'Popular ideas:'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowIdeasModal(true)}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-spruce hover:underline cursor-pointer"
+                  >
+                    <ListPlus className="w-3.5 h-3.5" />
+                    <span>
+                      {isRu
+                        ? `Все идеи (${ALL_HABIT_SUGGESTIONS.length})`
+                        : `All ideas (${ALL_HABIT_SUGGESTIONS.length})`}
+                    </span>
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(formMode === 'add' ? unusedPresets : quickPresets).map((preset) => {
+                    const title = isRu ? preset.titleRu : preset.titleEn;
+                    const intention = isRu ? preset.intentionRu : preset.intentionEn;
+                    const cue = isRu ? preset.cueRu : preset.cueEn;
+                    return (
                       <button
-                        key={preset.title}
+                        key={preset.id}
                         type="button"
                         onClick={() => {
-                          setDraftTitle(preset.title);
-                          setDraftIntention(preset.intention);
-                          setDraftCue(preset.cue);
+                          setDraftTitle(title);
+                          setDraftIntention(intention);
+                          setDraftCue(cue);
                         }}
                         className={`text-xs px-2.5 py-1.5 rounded-md border cursor-pointer ${
-                          draftTitle === preset.title
+                          draftTitle === title
                             ? 'bg-spruce-soft border-spruce/30 text-spruce font-medium'
                             : 'bg-surface border-line text-ink-secondary hover:text-ink'
                         }`}
                       >
-                        {preset.title}
+                        {title}
                       </button>
-                    ))}
-                  </div>
+                    );
+                  })}
                 </div>
-              )}
+              </div>
 
               <div className="flex justify-end pt-2">
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg text-sm font-medium bg-spruce text-white hover:bg-spruce-hover cursor-pointer"
+                  className="px-4 py-2 rounded-xl text-sm font-medium bg-spruce text-on-spruce hover:bg-spruce-hover cursor-pointer"
                 >
-                  {formMode === 'edit' ? 'Save changes' : 'Add habit'}
+                  {formMode === 'edit'
+                    ? isRu
+                      ? 'Сохранить'
+                      : 'Save changes'
+                    : isRu
+                      ? 'Добавить привычку'
+                      : 'Add habit'}
                 </button>
               </div>
             </form>
@@ -343,9 +445,11 @@ export function MonthlyHabitView({
             <div className="space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="space-y-2 min-w-0">
-                  <p className="text-xs text-ink-muted">Selected habit</p>
+                  <p className="text-xs text-ink-muted">
+                    {isRu ? 'Выбранная привычка' : 'Selected habit'}
+                  </p>
                   <h2 className="font-serif text-2xl sm:text-3xl font-medium text-ink leading-tight">
-                    {activeHabit?.title || 'No habit chosen yet'}
+                    {activeHabit?.title || (isRu ? 'Привычка не выбрана' : 'No habit chosen yet')}
                   </h2>
                 </div>
 
@@ -357,7 +461,7 @@ export function MonthlyHabitView({
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-surface-subtle text-ink-secondary hover:text-ink whitespace-nowrap cursor-pointer"
                     >
                       <Pencil className="w-3.5 h-3.5" />
-                      <span>Edit</span>
+                      <span>{isRu ? 'Изменить' : 'Edit'}</span>
                     </button>
 
                     {confirmDeleteId === activeHabit.id ? (
@@ -365,16 +469,16 @@ export function MonthlyHabitView({
                         <button
                           type="button"
                           onClick={() => handleConfirmDelete(activeHabit.id)}
-                          className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-rose-muted text-white hover:opacity-90 cursor-pointer whitespace-nowrap"
+                          className="px-2.5 py-1.5 rounded-xl text-xs font-medium bg-rose-muted text-on-rose hover:opacity-90 cursor-pointer whitespace-nowrap"
                         >
-                          Remove
+                          {isRu ? 'Удалить' : 'Remove'}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
                           className="px-2 py-1.5 text-xs text-ink-muted hover:text-ink cursor-pointer"
                         >
-                          Cancel
+                          {isRu ? 'Отмена' : 'Cancel'}
                         </button>
                       </div>
                     ) : (
@@ -382,7 +486,9 @@ export function MonthlyHabitView({
                         type="button"
                         onClick={() => setConfirmDeleteId(activeHabit.id)}
                         className="p-1.5 rounded-lg text-ink-muted hover:text-rose-muted hover:bg-rose-soft cursor-pointer"
-                        aria-label={`Remove ${activeHabit.title}`}
+                        aria-label={
+                          isRu ? `Удалить ${activeHabit.title}` : `Remove ${activeHabit.title}`
+                        }
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -399,7 +505,8 @@ export function MonthlyHabitView({
 
               {activeHabit?.cue && (
                 <p className="text-xs text-ink-muted pt-3 border-t border-line">
-                  Daily cue: <span className="text-ink-secondary">{activeHabit.cue}</span>
+                  {isRu ? 'Напоминание: ' : 'Daily cue: '}
+                  <span className="text-ink-secondary">{activeHabit.cue}</span>
                 </p>
               )}
             </div>
@@ -409,69 +516,70 @@ export function MonthlyHabitView({
 
       {activeHabit && stats && (
         <>
-          {/* 4-column summary strip for selected habit */}
-          <section className="grid grid-cols-2 lg:grid-cols-4 bg-surface border border-line rounded-xl overflow-hidden">
+          {/* 4-column summary strip */}
+          <section className="grid grid-cols-2 lg:grid-cols-4 paper-card rounded-2xl overflow-hidden">
             <div className="p-5 border-b border-r lg:border-b-0 border-line">
-              <p className="text-xs text-ink-muted">Days held steady</p>
+              <p className="text-xs text-ink-muted">{isRu ? 'Дней выполнено' : 'Days held steady'}</p>
               <p className="text-2xl font-mono font-medium tabular-nums text-spruce mt-1.5">
                 {stats.done}
               </p>
               <p className="text-xs text-ink-muted mt-1 font-mono tabular-nums">
-                of {stats.daysElapsed} elapsed
+                {isRu ? `из ${stats.daysElapsed} прошедших` : `of ${stats.daysElapsed} elapsed`}
               </p>
             </div>
             <div className="p-5 border-b lg:border-b-0 lg:border-r border-line">
-              <p className="text-xs text-ink-muted">Slipped days</p>
+              <p className="text-xs text-ink-muted">{isRu ? 'Срывы' : 'Slipped days'}</p>
               <p className="text-2xl font-mono font-medium tabular-nums text-ink mt-1.5">
                 {stats.slipped}
               </p>
               <p className="text-xs text-ink-muted mt-1 font-mono tabular-nums">
-                {stats.unmarked} unmarked
+                {isRu ? `не отмечено: ${stats.unmarked}` : `${stats.unmarked} unmarked`}
               </p>
             </div>
             <div className="p-5 border-r border-line">
-              <p className="text-xs text-ink-muted">Current streak</p>
+              <p className="text-xs text-ink-muted">{isRu ? 'Текущая серия' : 'Current streak'}</p>
               <p className="text-2xl font-mono font-medium tabular-nums text-ink mt-1.5">
-                {stats.currentStreak}d
+                {stats.currentStreak}
+                {dayUnit}
               </p>
               <p className="text-xs text-ink-muted mt-1 font-mono tabular-nums">
-                Best {stats.bestStreak}d
+                {isRu ? `Лучшая: ${stats.bestStreak}д` : `Best ${stats.bestStreak}d`}
               </p>
             </div>
             <div className="p-5">
-              <p className="text-xs text-ink-muted">Adherence</p>
+              <p className="text-xs text-ink-muted">{isRu ? 'Стабильность' : 'Adherence'}</p>
               <p className="text-2xl font-mono font-medium tabular-nums text-ink mt-1.5">
                 {stats.done + stats.slipped > 0 ? `${stats.adherencePercent}%` : '—'}
               </p>
-              <p className="text-xs text-ink-muted mt-1">Tracked days</p>
+              <p className="text-xs text-ink-muted mt-1">
+                {isRu ? 'Отмеченные дни' : 'Tracked days'}
+              </p>
             </div>
           </section>
 
           {/* Calendar + Selected Day Detail */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            <section className="lg:col-span-8 bg-surface border border-line rounded-xl p-5 sm:p-6 space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+            <section className="lg:col-span-8 paper-card rounded-2xl p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-serif text-xl font-medium text-ink">
-                  {activeHabit.title}
-                </h2>
+                <h2 className="font-serif text-[26px] font-semibold tracking-[-0.015em] text-ink leading-tight">{activeHabit.title}</h2>
                 <div className="flex items-center gap-4 text-xs text-ink-muted">
                   <span className="inline-flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-sm bg-spruce" />
-                    Held steady
+                    {isRu ? 'Удержано' : 'Held steady'}
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-sm bg-rose-muted" />
-                    Slipped
+                    {isRu ? 'Срыв' : 'Slipped'}
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-sm bg-surface-subtle border border-line" />
-                    Unmarked
+                    {isRu ? 'Пусто' : 'Unmarked'}
                   </span>
                 </div>
               </div>
 
               <div className="grid grid-cols-7 gap-1.5 text-center">
-                {WEEKDAYS.map((day) => (
+                {weekdays.map((day) => (
                   <div key={day} className="text-[11px] font-medium text-ink-muted py-1">
                     {day}
                   </div>
@@ -484,11 +592,12 @@ export function MonthlyHabitView({
                   const isTodayCell = key === todayKey;
                   const status = getDayHabitLog(entries[key], activeHabit.id).status;
 
-                  let cellStyle = 'bg-canvas text-ink-secondary border-line hover:border-line-strong';
+                  let cellStyle =
+                    'bg-canvas text-ink-secondary border-line hover:border-line-strong';
                   if (!inMonth) {
                     cellStyle = 'bg-transparent text-ink-muted/40 border-transparent';
                   } else if (status === 'done') {
-                    cellStyle = 'bg-spruce text-white border-spruce';
+                    cellStyle = 'bg-spruce text-on-spruce border-spruce';
                   } else if (status === 'slipped') {
                     cellStyle = 'bg-rose-soft text-rose-muted border-rose-muted/40';
                   }
@@ -501,9 +610,7 @@ export function MonthlyHabitView({
                         setSelectedDayKey(key);
                         if (!inMonth) onChangeMonth(dateObj);
                       }}
-                      aria-label={`${formatLongDate(key)}: ${
-                        status === 'done' ? 'Held steady' : status === 'slipped' ? 'Slipped' : 'Unmarked'
-                      }`}
+                      aria-label={`${formatDayLabel(key)}: ${status}`}
                       className={`aspect-square rounded-lg border flex flex-col items-center justify-center gap-0.5 cursor-pointer relative ${cellStyle} ${
                         isSelected ? 'ring-2 ring-spruce ring-offset-1' : ''
                       }`}
@@ -528,11 +635,13 @@ export function MonthlyHabitView({
             </section>
 
             {/* Selected Day Editor */}
-            <section className="lg:col-span-4 bg-surface border border-line rounded-xl p-6 space-y-5">
+            <section className="lg:col-span-4 paper-card rounded-2xl p-6 space-y-5">
               <div className="space-y-1">
-                <p className="text-xs text-ink-muted font-mono tabular-nums">Selected day</p>
-                <h3 className="font-serif text-lg font-medium text-ink">
-                  {formatLongDate(selectedDayKey)}
+                <p className="text-xs text-ink-muted font-mono tabular-nums">
+                  {isRu ? 'Выбранный день' : 'Selected day'}
+                </p>
+                <h3 className="font-serif text-lg font-medium text-ink capitalize">
+                  {formatDayLabel(selectedDayKey)}
                 </h3>
               </div>
 
@@ -545,14 +654,14 @@ export function MonthlyHabitView({
                     else playUncheckSound();
                     onSetDayHabit(selectedDayKey, activeHabit.id, next);
                   }}
-                  className={`w-full py-2.5 px-3.5 rounded-lg border text-sm font-medium flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] ${
+                  className={`w-full py-2.5 px-3.5 rounded-xl border text-sm font-medium flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] ${
                     selectedLog.status === 'done'
-                      ? 'bg-spruce text-white border-spruce'
+                      ? 'bg-spruce text-on-spruce border-spruce'
                       : 'bg-surface border-line text-ink hover:border-spruce'
                   }`}
                 >
                   <Check className="w-4 h-4" />
-                  <span>Held steady</span>
+                  <span>{isRu ? 'Удержано' : 'Held steady'}</span>
                 </button>
                 <button
                   type="button"
@@ -570,7 +679,7 @@ export function MonthlyHabitView({
                   }`}
                 >
                   <X className="w-4 h-4" />
-                  <span>Slipped today</span>
+                  <span>{isRu ? 'Сегодня срыв' : 'Slipped today'}</span>
                 </button>
               </div>
 
@@ -579,7 +688,7 @@ export function MonthlyHabitView({
                   htmlFor="selected-habit-note"
                   className="text-xs font-medium text-ink-secondary"
                 >
-                  Daily reflection
+                  {isRu ? 'Заметка к дню' : 'Daily reflection'}
                 </label>
                 <textarea
                   id="selected-habit-note"
@@ -588,7 +697,11 @@ export function MonthlyHabitView({
                   onChange={(e) =>
                     onSetDayHabit(selectedDayKey, activeHabit.id, selectedLog.status, e.target.value)
                   }
-                  placeholder="What triggered a slip or helped you stay grounded?"
+                  placeholder={
+                    isRu
+                      ? 'Что помогло удержаться или что спровоцировало срыв?'
+                      : 'What triggered a slip or helped you stay grounded?'
+                  }
                   className="w-full text-sm text-ink placeholder:text-ink-muted bg-canvas border border-line rounded-lg p-3 resize-y focus:bg-surface focus:border-spruce outline-none"
                 />
               </div>
@@ -599,33 +712,43 @@ export function MonthlyHabitView({
                   onClick={() => onJumpToDay(selectedDayKey)}
                   className="inline-flex items-center gap-1.5 text-xs font-medium text-spruce hover:underline cursor-pointer"
                 >
-                  <span>Open full diary page</span>
+                  <span>{isRu ? 'Открыть страницу дня' : 'Open full diary page'}</span>
                   <ArrowUpRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             </section>
           </div>
 
-          {/* All Habits Overview Table when 2+ habits exist */}
+          {/* Overview Table */}
           {habits.length > 1 && (
-            <section className="bg-surface border border-line rounded-xl overflow-hidden">
+            <section className="paper-card rounded-2xl overflow-hidden">
               <div className="px-6 py-4 border-b border-line flex items-baseline justify-between gap-2">
-                <h2 className="font-serif text-xl font-medium text-ink">All habits this month</h2>
+                <h2 className="font-serif text-[26px] font-semibold tracking-[-0.015em] text-ink leading-tight">
+                  {isRu ? 'Все привычки месяца' : 'All habits this month'}
+                </h2>
                 <span className="text-xs text-ink-muted font-mono tabular-nums">
-                  {habits.length} total
+                  {isRu ? `всего: ${habits.length}` : `${habits.length} total`}
                 </span>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-line text-xs text-ink-muted font-medium">
-                      <th className="py-3 pl-6 pr-3 font-medium">Habit</th>
-                      <th className="py-3 px-3 font-medium text-right">Held steady</th>
-                      <th className="py-3 px-3 font-medium text-right">Slipped</th>
-                      <th className="py-3 px-3 font-medium text-right hidden sm:table-cell">
-                        Streak
+                      <th className="py-3 pl-6 pr-3 font-medium">
+                        {isRu ? 'Привычка' : 'Habit'}
                       </th>
-                      <th className="py-3 pl-3 pr-6 font-medium text-right">Adherence</th>
+                      <th className="py-3 px-3 font-medium text-right">
+                        {isRu ? 'Удержано' : 'Held steady'}
+                      </th>
+                      <th className="py-3 px-3 font-medium text-right">
+                        {isRu ? 'Срывы' : 'Slipped'}
+                      </th>
+                      <th className="py-3 px-3 font-medium text-right hidden sm:table-cell">
+                        {isRu ? 'Серия' : 'Streak'}
+                      </th>
+                      <th className="py-3 pl-3 pr-6 font-medium text-right">
+                        {isRu ? 'Стабильность' : 'Adherence'}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-line">
@@ -650,7 +773,8 @@ export function MonthlyHabitView({
                             {hs.slipped}
                           </td>
                           <td className="py-3.5 px-3 text-xs font-mono tabular-nums text-ink-muted text-right hidden sm:table-cell whitespace-nowrap">
-                            {hs.currentStreak}d
+                            {hs.currentStreak}
+                            {dayUnit}
                           </td>
                           <td className="py-3.5 pl-3 pr-6 text-xs font-mono tabular-nums text-ink text-right whitespace-nowrap">
                             {hs.done + hs.slipped > 0 ? `${hs.adherencePercent}%` : '—'}
@@ -665,6 +789,12 @@ export function MonthlyHabitView({
           )}
         </>
       )}
+      <HabitSuggestionsModal
+        open={showIdeasModal}
+        existingHabits={habits}
+        onAddSuggestion={handleAddSuggestion}
+        onClose={() => setShowIdeasModal(false)}
+      />
     </div>
   );
 }

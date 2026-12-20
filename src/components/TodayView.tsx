@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { addDays, format, parseISO, subDays } from 'date-fns';
 import {
+  ArrowDownLeft,
   Check,
   ChevronLeft,
   ChevronRight,
+  Flag,
+  ListPlus,
+  Pencil,
   Plus,
   Trash2,
-  ArrowDownLeft,
-  Pencil,
-  X,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import {
   CommunicationEntry,
@@ -21,17 +23,11 @@ import {
   MonthlyHabit,
   MoodImpact,
   MoodScore,
+  TaskPriority,
   TimeOfDay,
 } from '../types/diary';
 import { toDateKey } from '../data/seedData';
-import {
-  countFilledGratitudes,
-  formatDuration,
-  getDayHabitLog,
-  getImpactLabel,
-  getMoodLabel,
-  makeId,
-} from '../utils/storage';
+import { countFilledGratitudes, getDayHabitLog, makeId } from '../utils/storage';
 import {
   isSoundEnabled,
   playBlockCompleteSound,
@@ -42,6 +38,17 @@ import {
 } from '../utils/feedback';
 import { KarmaBlockId, KarmaInsight, pickKarmaInsight } from '../data/vedicInsights';
 import { KarmaInsightCard } from './KarmaInsightCard';
+import { FeelingPickerModal } from './FeelingPickerModal';
+import { TaskSuggestionsModal } from './TaskSuggestionsModal';
+import { getFeelingLabel, getFeelingTone } from '../data/feelingsCatalog';
+import {
+  localizeChannel,
+  localizeImpact,
+  localizeMood,
+  localizePriority,
+  localizeTimeSlot,
+  useLanguage,
+} from '../i18n/LanguageContext';
 
 interface TodayViewProps {
   dateKey: string;
@@ -55,30 +62,22 @@ interface TodayViewProps {
   onOpenHabitSetup: () => void;
 }
 
-const MOOD_OPTIONS: Array<{ score: MoodScore; label: string }> = [
-  { score: 1, label: 'Rough' },
-  { score: 2, label: 'Low' },
-  { score: 3, label: 'Steady' },
-  { score: 4, label: 'Good' },
-  { score: 5, label: 'Great' },
-];
-
-const IMPACT_OPTIONS: Array<{ value: MoodImpact; short: string; label: string }> = [
-  { value: -2, short: '-2', label: 'Draining' },
-  { value: -1, short: '-1', label: 'Tense' },
-  { value: 0, short: '0', label: 'Neutral' },
-  { value: 1, short: '+1', label: 'Energizing' },
-  { value: 2, short: '+2', label: 'Uplifting' },
-];
-
+const MOOD_SCORES: MoodScore[] = [1, 2, 3, 4, 5];
+const IMPACT_VALUES: MoodImpact[] = [-2, -1, 0, 1, 2];
 const CHANNELS: InteractionChannel[] = ['In person', 'Call', 'Video', 'Message', 'Email'];
+const TIME_SLOTS: TimeOfDay[] = ['anytime', 'morning', 'afternoon', 'evening'];
+const TASK_PRIORITIES: TaskPriority[] = ['high', 'medium', 'low'];
+const PRIORITY_RANK: Record<TaskPriority, number> = { high: 0, medium: 1, low: 2 };
 
-const TIME_SLOTS: Array<{ value: TimeOfDay; label: string }> = [
-  { value: 'anytime', label: 'Anytime' },
-  { value: 'morning', label: 'Morning' },
-  { value: 'afternoon', label: 'Afternoon' },
-  { value: 'evening', label: 'Evening' },
-];
+function getTaskPriority(task: DailyTask): TaskPriority {
+  return task.priority ?? 'medium';
+}
+
+function getNextPriority(curr: TaskPriority): TaskPriority {
+  if (curr === 'medium') return 'high';
+  if (curr === 'high') return 'low';
+  return 'medium';
+}
 
 export function TodayView({
   dateKey,
@@ -91,15 +90,22 @@ export function TodayView({
   onSetDayHabit,
   onOpenHabitSetup,
 }: TodayViewProps) {
+  const { lang, dateLocale, isRu } = useLanguage();
+
   const [newTaskText, setNewTaskText] = useState('');
   const [newTaskSlot, setNewTaskSlot] = useState<TimeOfDay>('anytime');
+  const [newTaskPriority, setNewTaskPriority] = useState<TaskPriority>('medium');
+  const [taskPriorityFilter, setTaskPriorityFilter] = useState<'all' | TaskPriority>('all');
+  const [showTaskIdeas, setShowTaskIdeas] = useState(false);
 
   const [showCommForm, setShowCommForm] = useState(false);
   const [editingCommId, setEditingCommId] = useState<string | null>(null);
   const [commPerson, setCommPerson] = useState('');
   const [commChannel, setCommChannel] = useState<InteractionChannel>('In person');
-  const [commDuration, setCommDuration] = useState('25');
   const [commImpact, setCommImpact] = useState<MoodImpact>(1);
+  const [commFeelingsDuring, setCommFeelingsDuring] = useState<string[]>([]);
+  const [commFeelingsAfter, setCommFeelingsAfter] = useState<string[]>([]);
+  const [feelingPickerTarget, setFeelingPickerTarget] = useState<'during' | 'after' | null>(null);
   const [commNote, setCommNote] = useState('');
 
   const [soundOn, setSoundOn] = useState<boolean>(() => isSoundEnabled());
@@ -118,7 +124,6 @@ export function TodayView({
   const tasksRemaining = entry.tasks.length - completedCount;
   const gratitudeCount = countFilledGratitudes(entry);
   const gratitudesRemaining = Math.max(0, 5 - gratitudeCount);
-  const totalCommMinutes = entry.communications.reduce((s, c) => s + c.durationMinutes, 0);
 
   const habitsDoneCount = monthHabits.filter(
     (h) => getDayHabitLog(entry, h.id).status === 'done'
@@ -127,7 +132,6 @@ export function TodayView({
 
   const moodRemaining = entry.mood === null ? 1 : 0;
 
-  // Overall daily progress metrics
   const totalItems = 1 + entry.tasks.length + monthHabits.length + 5;
   const completedItems =
     (entry.mood !== null ? 1 : 0) + completedCount + habitsDoneCount + gratitudeCount;
@@ -145,16 +149,26 @@ export function TodayView({
     (monthHabits.length === 0 || habitsDone);
 
   const remainingParts: string[] = [];
-  if (moodRemaining > 0) remainingParts.push('1 mood');
+  if (moodRemaining > 0) remainingParts.push(isRu ? '1 настроение' : '1 mood');
   if (tasksRemaining > 0) {
-    remainingParts.push(`${tasksRemaining} ${tasksRemaining === 1 ? 'task' : 'tasks'}`);
+    remainingParts.push(
+      isRu
+        ? `${tasksRemaining} задач`
+        : `${tasksRemaining} ${tasksRemaining === 1 ? 'task' : 'tasks'}`
+    );
   }
   if (habitsRemaining > 0) {
-    remainingParts.push(`${habitsRemaining} ${habitsRemaining === 1 ? 'habit' : 'habits'}`);
+    remainingParts.push(
+      isRu
+        ? `${habitsRemaining} привыч.`
+        : `${habitsRemaining} ${habitsRemaining === 1 ? 'habit' : 'habits'}`
+    );
   }
   if (gratitudesRemaining > 0) {
     remainingParts.push(
-      `${gratitudesRemaining} ${gratitudesRemaining === 1 ? 'gratitude' : 'gratitudes'}`
+      isRu
+        ? `${gratitudesRemaining} благодарн.`
+        : `${gratitudesRemaining} ${gratitudesRemaining === 1 ? 'gratitude' : 'gratitudes'}`
     );
   }
 
@@ -165,37 +179,32 @@ export function TodayView({
     }, 240);
   };
 
-  const showKarma = useCallback((blockId: KarmaBlockId) => {
-    const picked = pickKarmaInsight(blockId);
-    setActiveKarma({ blockId, insight: picked.insight, index: picked.index });
-    if (blockId === 'dayComplete') {
-      playDayCompleteSound();
-    } else {
-      playBlockCompleteSound();
-    }
-  }, []);
+  const showKarma = useCallback(
+    (blockId: KarmaBlockId) => {
+      const picked = pickKarmaInsight(blockId, lang);
+      setActiveKarma({ blockId, insight: picked.insight, index: picked.index });
+      if (blockId === 'dayComplete') {
+        playDayCompleteSound();
+      } else {
+        playBlockCompleteSound();
+      }
+    },
+    [lang]
+  );
 
   const handleNextInsight = useCallback(() => {
     setActiveKarma((curr) => {
       if (!curr) return null;
-      const picked = pickKarmaInsight(curr.blockId, curr.index);
+      const picked = pickKarmaInsight(curr.blockId, lang, curr.index);
       return { blockId: curr.blockId, insight: picked.insight, index: picked.index };
     });
-  }, []);
+  }, [lang]);
 
   const handleCloseKarma = useCallback(() => {
     setActiveKarma(null);
   }, []);
 
-  // Track previous completion states per dateKey so switching days never fires false popups
-  const prevRef = useRef<{
-    dateKey: string;
-    moodDone: boolean;
-    tasksDone: boolean;
-    habitsDone: boolean;
-    gratitudesDone: boolean;
-    allBlocksDone: boolean;
-  }>({
+  const prevRef = useRef({
     dateKey,
     moodDone,
     tasksDone,
@@ -255,7 +264,6 @@ export function TodayView({
     } else if (newlyMood) {
       showKarma('mood');
     } else if (newlyGratitudes) {
-      // Short pause so user finishes typing the 5th line before the chime & card appear
       if (gratitudeTimerRef.current !== null) {
         window.clearTimeout(gratitudeTimerRef.current);
       }
@@ -286,24 +294,44 @@ export function TodayView({
 
   const openYesterdayTasks = previousDayTasks.filter((t) => !t.completed);
 
+  const handleAddTaskDirect = useCallback(
+    (text: string, timeOfDay: TimeOfDay, priority: TaskPriority = 'medium') => {
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      onUpdateEntry((curr) => ({
+        ...curr,
+        tasks: [
+          ...curr.tasks,
+          {
+            id: makeId('task'),
+            text: trimmed,
+            completed: false,
+            timeOfDay,
+            priority,
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      }));
+    },
+    [onUpdateEntry]
+  );
+
   const handleAddTask = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = newTaskText.trim();
-    if (!trimmed) return;
+    if (!newTaskText.trim()) return;
+    handleAddTaskDirect(newTaskText, newTaskSlot, newTaskPriority);
+    setNewTaskText('');
+  };
+
+  const handleCycleTaskPriority = (taskId: string) => {
+    playClickSound();
     onUpdateEntry((curr) => ({
       ...curr,
-      tasks: [
-        ...curr.tasks,
-        {
-          id: makeId('task'),
-          text: trimmed,
-          completed: false,
-          timeOfDay: newTaskSlot,
-          createdAt: new Date().toISOString(),
-        },
-      ],
+      tasks: curr.tasks.map((t) => {
+        if (t.id !== taskId) return t;
+        return { ...t, priority: getNextPriority(getTaskPriority(t)) };
+      }),
     }));
-    setNewTaskText('');
   };
 
   const handleToggleTask = (taskId: string) => {
@@ -340,17 +368,36 @@ export function TodayView({
           text: t.text,
           completed: false,
           timeOfDay: t.timeOfDay,
+          priority: t.priority ?? 'medium',
           createdAt: new Date().toISOString(),
         }));
       return { ...curr, tasks: [...curr.tasks, ...additions] };
     });
   };
 
+  const priorityCounts: Record<TaskPriority, number> = { high: 0, medium: 0, low: 0 };
+  for (const t of entry.tasks) {
+    priorityCounts[getTaskPriority(t)] += 1;
+  }
+
+  const visibleTasks = entry.tasks
+    .map((task, idx) => ({ task, idx }))
+    .filter(({ task }) => taskPriorityFilter === 'all' || getTaskPriority(task) === taskPriorityFilter)
+    .sort((a, b) => {
+      if (a.task.completed !== b.task.completed) return a.task.completed ? 1 : -1;
+      const rankDiff = PRIORITY_RANK[getTaskPriority(a.task)] - PRIORITY_RANK[getTaskPriority(b.task)];
+      if (rankDiff !== 0) return rankDiff;
+      return a.idx - b.idx;
+    })
+    .map(({ task }) => task);
+
   const resetCommForm = () => {
     setCommPerson('');
     setCommChannel('In person');
-    setCommDuration('25');
     setCommImpact(1);
+    setCommFeelingsDuring([]);
+    setCommFeelingsAfter([]);
+    setFeelingPickerTarget(null);
     setCommNote('');
     setEditingCommId(null);
     setShowCommForm(false);
@@ -360,8 +407,9 @@ export function TodayView({
     setEditingCommId(comm.id);
     setCommPerson(comm.personName);
     setCommChannel(comm.channel);
-    setCommDuration(String(comm.durationMinutes));
     setCommImpact(comm.moodImpact);
+    setCommFeelingsDuring(comm.feelingsDuring ?? []);
+    setCommFeelingsAfter(comm.feelingsAfter ?? []);
     setCommNote(comm.note);
     setShowCommForm(true);
   };
@@ -370,7 +418,6 @@ export function TodayView({
     e.preventDefault();
     const person = commPerson.trim();
     if (!person) return;
-    const durationNum = Math.max(1, Math.min(1440, parseInt(commDuration, 10) || 15));
 
     if (editingCommId) {
       onUpdateEntry((curr) => ({
@@ -381,8 +428,9 @@ export function TodayView({
                 ...c,
                 personName: person,
                 channel: commChannel,
-                durationMinutes: durationNum,
                 moodImpact: commImpact,
+                feelingsDuring: commFeelingsDuring,
+                feelingsAfter: commFeelingsAfter,
                 note: commNote.trim(),
               }
             : c
@@ -397,8 +445,9 @@ export function TodayView({
             id: makeId('comm'),
             personName: person,
             channel: commChannel,
-            durationMinutes: durationNum,
             moodImpact: commImpact,
+            feelingsDuring: commFeelingsDuring,
+            feelingsAfter: commFeelingsAfter,
             note: commNote.trim(),
           },
         ],
@@ -444,31 +493,49 @@ export function TodayView({
     onSetDayHabit(habitId, nextStatus);
   };
 
+  const gratitudePlaceholders = isRu
+    ? [
+        'Тихий момент или небольшая доброта…',
+        'Что-то о здоровье или доме…',
+        'Человек, которому вы благодарны…',
+        'То, что облегчило сегодняшний день…',
+        'Ещё одна важная мелочь дня…',
+      ]
+    : [
+        'A quiet moment or small kindness...',
+        'Something about your health or home...',
+        'A person you appreciated...',
+        'Something that made today easier...',
+        'One more thing worth noticing...',
+      ];
+
   return (
     <div className="space-y-6">
       {/* Date header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-line">
         <div>
-          <p className="text-xs text-ink-muted font-mono tabular-nums">
-            {format(parsedDate, 'EEEE')}
-            {isToday ? ' · Today' : ''}
+          <p className="text-xs text-ink-muted font-mono tabular-nums capitalize">
+            {format(parsedDate, 'EEEE', { locale: dateLocale })}
+            {isToday ? (isRu ? ' · Сегодня' : ' · Today') : ''}
             {' · '}
-            {completedCount}/{entry.tasks.length} tasks
+            {isRu
+              ? `${completedCount}/${entry.tasks.length} задач`
+              : `${completedCount}/${entry.tasks.length} tasks`}
             {' · '}
-            {gratitudeCount}/5 gratitudes
+            {isRu ? `${gratitudeCount}/5 благодарн.` : `${gratitudeCount}/5 gratitudes`}
           </p>
-          <h1 className="font-serif text-3xl sm:text-[34px] font-medium tracking-tight text-ink mt-1 leading-tight">
-            {format(parsedDate, 'MMMM d, yyyy')}
+          <h1 className="font-serif text-[38px] sm:text-[44px] font-semibold tracking-[-0.02em] text-ink mt-1 leading-[1.08]">
+            {format(parsedDate, isRu ? 'd MMMM yyyy' : 'MMMM d, yyyy', { locale: dateLocale })}
           </h1>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <div className="flex items-center bg-surface border border-line rounded-lg p-0.5">
+          <div className="flex items-center paper-card rounded-xl p-0.5">
             <button
               type="button"
               onClick={() => onChangeDate(toDateKey(subDays(parsedDate, 1)))}
-              className="p-2 rounded-md text-ink-secondary hover:text-ink hover:bg-surface-subtle cursor-pointer"
-              aria-label="Previous day"
+              className="p-2 rounded-lg text-ink-secondary hover:text-ink hover:bg-surface-subtle cursor-pointer"
+              aria-label={isRu ? 'Предыдущий день' : 'Previous day'}
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
@@ -477,13 +544,13 @@ export function TodayView({
               value={dateKey}
               onChange={(e) => e.target.value && onChangeDate(e.target.value)}
               className="text-xs font-mono tabular-nums text-ink px-2 py-1 bg-transparent border-0 focus:outline-none cursor-pointer"
-              aria-label="Select date"
+              aria-label={isRu ? 'Выбрать дату' : 'Select date'}
             />
             <button
               type="button"
               onClick={() => onChangeDate(toDateKey(addDays(parsedDate, 1)))}
-              className="p-2 rounded-md text-ink-secondary hover:text-ink hover:bg-surface-subtle cursor-pointer"
-              aria-label="Next day"
+              className="p-2 rounded-lg text-ink-secondary hover:text-ink hover:bg-surface-subtle cursor-pointer"
+              aria-label={isRu ? 'Следующий день' : 'Next day'}
             >
               <ChevronRight className="w-4 h-4" />
             </button>
@@ -492,23 +559,27 @@ export function TodayView({
             <button
               type="button"
               onClick={() => onChangeDate(todayKey)}
-              className="px-3.5 py-2 rounded-lg text-xs font-medium bg-surface border border-line text-ink-secondary hover:text-ink hover:bg-surface-subtle whitespace-nowrap cursor-pointer"
+              className="px-3.5 py-2 rounded-xl text-xs font-medium paper-card text-ink-secondary hover:text-ink hover:bg-surface-subtle whitespace-nowrap cursor-pointer"
             >
-              Today
+              {isRu ? 'Сегодня' : 'Today'}
             </button>
           )}
         </div>
       </div>
 
       {/* Daily Completion Progress Bar */}
-      <section className="bg-surface border border-line rounded-xl px-5 py-4 space-y-2.5">
+      <section className="paper-card rounded-2xl px-6 py-4.5 space-y-3">
         <div className="flex items-center justify-between gap-4">
           <div className="min-w-0 space-y-0.5">
             <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-              <span className="text-sm font-semibold text-ink">
+              <span className="text-[13.5px] font-semibold text-ink">
                 {totalRemaining === 0
-                  ? 'День полностью завершён'
-                  : `Осталось до завершения: ${totalRemaining}`}
+                  ? isRu
+                    ? 'День полностью завершён'
+                    : 'Day fully complete'
+                  : isRu
+                    ? `Осталось до завершения: ${totalRemaining}`
+                    : `${totalRemaining} left to complete the day`}
               </span>
               <span className="text-xs font-mono tabular-nums text-spruce font-medium">
                 {Math.round(overallProgress * 100)}%
@@ -516,16 +587,28 @@ export function TodayView({
             </div>
             <p className="text-xs text-ink-muted font-mono tabular-nums">
               {totalRemaining === 0
-                ? `${completedItems}/${totalItems} completed · balanced day`
-                : `${completedItems}/${totalItems} done · Left: ${remainingParts.join(' · ')}`}
+                ? isRu
+                  ? `${completedItems}/${totalItems} выполнено · гармоничный день`
+                  : `${completedItems}/${totalItems} completed · balanced day`
+                : isRu
+                  ? `${completedItems}/${totalItems} готово · Осталось: ${remainingParts.join(' · ')}`
+                  : `${completedItems}/${totalItems} done · Left: ${remainingParts.join(' · ')}`}
             </p>
           </div>
           <button
             type="button"
             onClick={handleToggleSound}
-            aria-label={soundOn ? 'Mute completion sounds' : 'Enable completion sounds'}
-            title={soundOn ? 'Sound on' : 'Sound muted'}
-            className="p-2 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-subtle shrink-0 cursor-pointer"
+            aria-label={
+              soundOn
+                ? isRu
+                  ? 'Выключить звуки'
+                  : 'Mute completion sounds'
+                : isRu
+                  ? 'Включить звуки'
+                  : 'Enable completion sounds'
+            }
+            title={soundOn ? (isRu ? 'Звук включён' : 'Sound on') : isRu ? 'Звук выключен' : 'Sound muted'}
+            className="p-2 rounded-xl text-ink-muted hover:text-ink hover:bg-surface-subtle shrink-0 cursor-pointer"
           >
             {soundOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
           </button>
@@ -533,28 +616,37 @@ export function TodayView({
 
         <div className="h-1.5 w-full bg-surface-subtle rounded-full overflow-hidden">
           <div
-            className="h-full bg-spruce transition-transform duration-300 ease-out origin-left"
+            className="h-full bg-spruce rounded-full transition-transform duration-300 ease-out origin-left"
             style={{ transform: `scaleX(${overallProgress})` }}
           />
         </div>
       </section>
 
       {/* Mood & Habits Check-In Strip */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Daily Mood */}
-        <div className="lg:col-span-5 bg-surface border border-line rounded-xl p-5 space-y-3.5">
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+        <div className="lg:col-span-5 paper-card rounded-2xl p-6 space-y-4">
           <div className="flex items-baseline justify-between gap-2">
-            <h2 className="text-sm font-semibold text-ink">How did today feel?</h2>
+            <h2 className="text-[13.5px] font-semibold text-ink">
+              {isRu ? 'Как ощущался этот день?' : 'How did today feel?'}
+            </h2>
             <span className="text-xs text-ink-muted font-mono tabular-nums">
-              {entry.mood ? `${entry.mood}/5 · ${getMoodLabel(entry.mood)}` : '1 left'}
+              {entry.mood
+                ? `${entry.mood}/5 · ${localizeMood(entry.mood, lang)}`
+                : isRu
+                  ? 'осталось: 1'
+                  : '1 left'}
             </span>
           </div>
-          <div className="grid grid-cols-5 gap-1.5" role="group" aria-label="Daily mood">
-            {MOOD_OPTIONS.map((option) => {
-              const selected = entry.mood === option.score;
+          <div
+            className="grid grid-cols-5 gap-1.5"
+            role="group"
+            aria-label={isRu ? 'Настроение дня' : 'Daily mood'}
+          >
+            {MOOD_SCORES.map((score) => {
+              const selected = entry.mood === score;
               return (
                 <button
-                  key={option.score}
+                  key={score}
                   type="button"
                   onClick={() => {
                     if (selected) {
@@ -562,44 +654,47 @@ export function TodayView({
                     } else if (entry.mood !== null) {
                       playClickSound();
                     }
-                    triggerPop(`mood-${option.score}`);
+                    triggerPop(`mood-${score}`);
                     onUpdateEntry((curr) => ({
                       ...curr,
-                      mood: curr.mood === option.score ? null : option.score,
+                      mood: curr.mood === score ? null : score,
                     }));
                   }}
-                  className={`flex flex-col items-center justify-center py-2.5 px-1 rounded-lg border text-center cursor-pointer active:scale-95 ${
-                    poppedKey === `mood-${option.score}` ? 'animate-check-pop' : ''
+                  className={`flex flex-col items-center justify-center py-3 px-1 rounded-xl border text-center cursor-pointer active:scale-95 ${
+                    poppedKey === `mood-${score}` ? 'animate-check-pop' : ''
                   } ${
                     selected
-                      ? option.score <= 2
+                      ? score <= 2
                         ? 'bg-rose-soft border-rose-muted/40 text-rose-muted'
-                        : option.score === 3
+                        : score === 3
                           ? 'bg-surface-subtle border-line-strong text-ink'
                           : 'bg-spruce-soft border-spruce/40 text-spruce'
-                      : 'bg-surface border-line text-ink-secondary hover:border-line-strong hover:text-ink'
+                      : 'bg-surface-subtle/50 border-transparent text-ink-secondary hover:bg-surface-subtle hover:text-ink'
                   }`}
                 >
-                  <span className="text-sm font-mono font-medium tabular-nums">
-                    {option.score}
+                  <span className="text-sm font-mono font-medium tabular-nums">{score}</span>
+                  <span className="text-[11px] mt-0.5 whitespace-nowrap">
+                    {localizeMood(score, lang)}
                   </span>
-                  <span className="text-[11px] mt-0.5 whitespace-nowrap">{option.label}</span>
                 </button>
               );
             })}
           </div>
         </div>
 
-        {/* Monthly Habits check-in */}
-        <div className="lg:col-span-7 bg-surface border border-line rounded-xl p-5 space-y-3">
+        <div className="lg:col-span-7 paper-card rounded-2xl p-6 space-y-3.5">
           <div className="flex items-baseline justify-between gap-2">
             <div className="flex items-baseline gap-2 min-w-0">
-              <h2 className="text-sm font-semibold text-ink">Monthly habits</h2>
+              <h2 className="text-sm font-semibold text-ink">
+                {isRu ? 'Привычки месяца' : 'Monthly habits'}
+              </h2>
               {monthHabits.length > 0 && (
                 <span className="text-xs text-ink-muted font-mono tabular-nums">
                   {habitsRemaining === 0
-                    ? `${habitsDoneCount}/${monthHabits.length} · All steady`
-                    : `${habitsDoneCount}/${monthHabits.length} · ${habitsRemaining} left`}
+                    ? `${habitsDoneCount}/${monthHabits.length} · ${isRu ? 'Всё выполнено' : 'All steady'}`
+                    : `${habitsDoneCount}/${monthHabits.length} · ${
+                        isRu ? `осталось: ${habitsRemaining}` : `${habitsRemaining} left`
+                      }`}
                 </span>
               )}
             </div>
@@ -609,13 +704,23 @@ export function TodayView({
               className="inline-flex items-center gap-1 text-xs font-medium text-spruce hover:underline whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>{monthHabits.length === 0 ? 'Add habit' : 'Manage habits'}</span>
+              <span>
+                {monthHabits.length === 0
+                  ? isRu
+                    ? 'Добавить привычку'
+                    : 'Add habit'
+                  : isRu
+                    ? 'Управлять'
+                    : 'Manage habits'}
+              </span>
             </button>
           </div>
 
           {monthHabits.length === 0 ? (
             <p className="text-xs text-ink-muted py-2">
-              No habits set for this month yet. Add one or more habits to track each day.
+              {isRu
+                ? 'На этот месяц привычки ещё не заданы. Добавьте одну или несколько для ежедневного трекинга.'
+                : 'No habits set for this month yet. Add one or more habits to track each day.'}
             </p>
           ) : (
             <ul className="divide-y divide-line">
@@ -629,28 +734,28 @@ export function TodayView({
                         <button
                           type="button"
                           onClick={() => handleToggleHabitStatus(habit.id, 'done')}
-                          className={`py-1.5 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer active:scale-95 ${
+                          className={`py-1.5 px-3 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer active:scale-95 ${
                             poppedKey === `habit-${habit.id}` ? 'animate-check-pop' : ''
                           } ${
                             log.status === 'done'
-                              ? 'bg-spruce text-white border-spruce'
-                              : 'bg-surface border-line text-ink-secondary hover:border-line-strong hover:text-ink'
+                              ? 'bg-spruce text-on-spruce border-spruce'
+                              : 'bg-surface-subtle/60 border-line text-ink-secondary hover:border-line-strong hover:text-ink'
                           }`}
                         >
                           <Check className="w-3.5 h-3.5" />
-                          <span>Held steady</span>
+                          <span>{isRu ? 'Удержано' : 'Held steady'}</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => handleToggleHabitStatus(habit.id, 'slipped')}
-                          className={`py-1.5 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                          className={`py-1.5 px-3 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                             log.status === 'slipped'
                               ? 'bg-rose-soft text-rose-muted border-rose-muted/40'
-                              : 'bg-surface border-line text-ink-secondary hover:border-line-strong hover:text-ink'
+                              : 'bg-surface-subtle/60 border-line text-ink-secondary hover:border-line-strong hover:text-ink'
                           }`}
                         >
                           <X className="w-3.5 h-3.5" />
-                          <span>Slipped</span>
+                          <span>{isRu ? 'Срыв' : 'Slipped'}</span>
                         </button>
                       </div>
                     </div>
@@ -658,8 +763,11 @@ export function TodayView({
                       type="text"
                       value={log.note}
                       onChange={(e) => onSetDayHabit(habit.id, log.status, e.target.value)}
-                      placeholder={`Optional note for "${habit.title}"...`}
-                      aria-label={`Daily note for ${habit.title}`}
+                      placeholder={
+                        isRu
+                          ? `Заметка к «${habit.title}» (необязательно)…`
+                          : `Optional note for "${habit.title}"...`
+                      }
                       className="w-full text-xs text-ink placeholder:text-ink-muted/80 bg-transparent border-b border-line focus:border-spruce py-1 outline-none"
                     />
                   </li>
@@ -672,123 +780,325 @@ export function TodayView({
 
       {/* Main 2-column writing workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left column: Daily Tasks + People Spoken With */}
         <div className="lg:col-span-7 space-y-5">
           {/* Daily Tasks */}
-          <section className="bg-surface border border-line rounded-xl p-6 space-y-5">
+          <section className="paper-card rounded-2xl p-6 space-y-5">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div>
-                <h2 className="font-serif text-xl font-medium text-ink">Daily tasks</h2>
+                <h2 className="font-serif text-[26px] font-semibold tracking-[-0.015em] text-ink leading-tight">
+                  {isRu ? 'Задачи дня' : 'Daily tasks'}
+                </h2>
                 <p className="text-xs text-ink-muted mt-0.5 font-mono tabular-nums">
                   {entry.tasks.length === 0
-                    ? '0 tasks'
+                    ? isRu
+                      ? '0 задач'
+                      : '0 tasks'
                     : tasksRemaining === 0
-                      ? `${completedCount} of ${entry.tasks.length} · All done`
-                      : `${completedCount} of ${entry.tasks.length} · ${tasksRemaining} left`}
+                      ? isRu
+                        ? `${completedCount} из ${entry.tasks.length} · Всё готово`
+                        : `${completedCount} of ${entry.tasks.length} · All done`
+                      : isRu
+                        ? `${completedCount} из ${entry.tasks.length} · осталось: ${tasksRemaining}`
+                        : `${completedCount} of ${entry.tasks.length} · ${tasksRemaining} left`}
                 </p>
               </div>
-              {openYesterdayTasks.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                {openYesterdayTasks.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleCarryOverYesterday}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-spruce hover:underline whitespace-nowrap cursor-pointer"
+                  >
+                    <ArrowDownLeft className="w-3.5 h-3.5" />
+                    <span>
+                      {isRu
+                        ? `Перенести со вчера (${openYesterdayTasks.length})`
+                        : `Carry over ${openYesterdayTasks.length} from yesterday`}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={handleCarryOverYesterday}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-spruce hover:underline whitespace-nowrap cursor-pointer"
+                  onClick={() => setShowTaskIdeas(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-surface-subtle text-ink hover:bg-line/70 whitespace-nowrap cursor-pointer"
                 >
-                  <ArrowDownLeft className="w-3.5 h-3.5" />
-                  <span>Carry over {openYesterdayTasks.length} from yesterday</span>
+                  <ListPlus className="w-3.5 h-3.5" />
+                  <span>{isRu ? 'Идеи задач' : 'Task ideas'}</span>
                 </button>
-              )}
+              </div>
             </div>
 
-            <form onSubmit={handleAddTask} className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                value={newTaskText}
-                onChange={(e) => setNewTaskText(e.target.value)}
-                placeholder="Add a task for this day..."
-                className="flex-1 text-sm text-ink placeholder:text-ink-muted bg-canvas border border-line rounded-lg px-3.5 py-2.5 focus:bg-surface focus:border-spruce outline-none"
-              />
-              <div className="flex gap-2">
+            <form onSubmit={handleAddTask} className="space-y-2">
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={newTaskText}
+                  onChange={(e) => setNewTaskText(e.target.value)}
+                  placeholder={
+                    isRu
+                      ? 'Например: протереть стол, помыть пол, ответить другу…'
+                      : 'e.g. wipe the table, mop the floor, text a friend...'
+                  }
+                  className="flex-1 text-sm text-ink placeholder:text-ink-muted bg-canvas border border-line rounded-lg px-3.5 py-2.5 focus:bg-surface focus:border-spruce outline-none"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-spruce text-on-spruce text-sm font-medium hover:bg-spruce-hover whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{isRu ? 'Добавить' : 'Add'}</span>
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  className="inline-flex items-center gap-1"
+                  role="group"
+                  aria-label={isRu ? 'Приоритет новой задачи' : 'New task priority'}
+                >
+                  {TASK_PRIORITIES.map((priority) => {
+                    const active = newTaskPriority === priority;
+                    return (
+                      <button
+                        key={priority}
+                        type="button"
+                        onClick={() => setNewTaskPriority(priority)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                          active
+                            ? priority === 'high'
+                              ? 'bg-rose-soft border-rose-muted/40 text-rose-muted'
+                              : priority === 'low'
+                                ? 'bg-surface-subtle border-line-strong text-ink'
+                                : 'bg-spruce-soft border-spruce/35 text-spruce'
+                            : 'bg-transparent border-line text-ink-secondary hover:bg-surface-subtle hover:text-ink'
+                        }`}
+                      >
+                        <Flag
+                          className="w-3 h-3"
+                          fill={active && priority === 'high' ? 'currentColor' : 'none'}
+                        />
+                        <span>{localizePriority(priority, lang)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
                 <select
                   value={newTaskSlot}
                   onChange={(e) => setNewTaskSlot(e.target.value as TimeOfDay)}
-                  aria-label="Time of day"
-                  className="text-xs text-ink-secondary bg-canvas border border-line rounded-lg px-2.5 py-2.5 focus:bg-surface focus:border-spruce outline-none cursor-pointer"
+                  aria-label={isRu ? 'Время дня' : 'Time of day'}
+                  className="text-xs text-ink-secondary bg-canvas border border-line rounded-lg px-2.5 py-1.5 focus:bg-surface focus:border-spruce outline-none cursor-pointer sm:ml-auto"
                 >
                   {TIME_SLOTS.map((slot) => (
-                    <option key={slot.value} value={slot.value}>
-                      {slot.label}
+                    <option key={slot} value={slot}>
+                      {localizeTimeSlot(slot, lang)}
                     </option>
                   ))}
                 </select>
-                <button
-                  type="submit"
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-spruce text-white text-sm font-medium hover:bg-spruce-hover whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Add</span>
-                </button>
               </div>
             </form>
 
             {entry.tasks.length === 0 ? (
-              <p className="text-sm text-ink-muted py-4 border-t border-line">
-                No tasks written for this day yet. Keep the list focused on what truly matters.
-              </p>
+              <div className="py-4 border-t border-line space-y-2.5">
+                <p className="text-sm text-ink-muted">
+                  {isRu
+                    ? 'На этот день задачи пока не добавлены. Запишите только то, что действительно важно — или выберите из готовых идей.'
+                    : 'No tasks written for this day yet. Keep the list focused on what truly matters — or pick from ready-made ideas.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowTaskIdeas(true)}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-spruce hover:underline cursor-pointer"
+                >
+                  <ListPlus className="w-3.5 h-3.5" />
+                  <span>
+                    {isRu
+                      ? 'Выбрать из идей: дом, работа, общение, о себе'
+                      : 'Browse ideas: home, work, people, self-care'}
+                  </span>
+                </button>
+              </div>
             ) : (
-              <ul className="divide-y divide-line border-t border-line">
-                {entry.tasks.map((task) => (
-                  <li key={task.id} className="group flex items-start gap-3 py-3">
+              <div className="space-y-2 border-t border-line pt-3">
+                {/* Compact priority filter strip */}
+                {(priorityCounts.high > 0 || priorityCounts.low > 0 || taskPriorityFilter !== 'all') && (
+                  <div className="flex items-center gap-1 overflow-x-auto pb-1">
                     <button
                       type="button"
-                      onClick={() => handleToggleTask(task.id)}
-                      aria-label={task.completed ? `Mark "${task.text}" incomplete` : `Complete "${task.text}"`}
-                      className={`mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer active:scale-90 ${
-                        poppedKey === task.id ? 'animate-check-pop' : ''
-                      } ${
-                        task.completed
-                          ? 'bg-spruce border-spruce text-white'
-                          : 'bg-surface border-line-strong hover:border-spruce'
+                      onClick={() => setTaskPriorityFilter('all')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                        taskPriorityFilter === 'all'
+                          ? 'bg-surface-hover text-ink'
+                          : 'text-ink-muted hover:text-ink hover:bg-surface-subtle'
                       }`}
                     >
-                      {task.completed && <Check className="w-3.5 h-3.5" strokeWidth={2.5} />}
+                      {isRu ? `Все (${entry.tasks.length})` : `All (${entry.tasks.length})`}
                     </button>
-                    <div className="flex-1 min-w-0">
-                      <p
-                        className={`text-sm leading-snug ${
-                          task.completed ? 'line-through text-ink-muted' : 'text-ink'
-                        }`}
-                      >
-                        {task.text}
-                      </p>
-                      {task.timeOfDay !== 'anytime' && (
-                        <p className="text-xs text-ink-muted mt-0.5 capitalize">{task.timeOfDay}</p>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteTask(task.id)}
-                      aria-label={`Delete task "${task.text}"`}
-                      className="p-1.5 rounded-md text-ink-muted opacity-100 sm:opacity-0 sm:group-hover:opacity-100 hover:text-rose-muted hover:bg-rose-soft cursor-pointer shrink-0"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
+                    {TASK_PRIORITIES.map((priority) => {
+                      const active = taskPriorityFilter === priority;
+                      const count = priorityCounts[priority];
+                      if (count === 0 && !active) return null;
+                      return (
+                        <button
+                          key={priority}
+                          type="button"
+                          onClick={() => setTaskPriorityFilter(priority)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                            active
+                              ? priority === 'high'
+                                ? 'bg-rose-soft text-rose-muted'
+                                : priority === 'low'
+                                  ? 'bg-surface-hover text-ink'
+                                  : 'bg-spruce-soft text-spruce'
+                              : 'text-ink-muted hover:text-ink hover:bg-surface-subtle'
+                          }`}
+                        >
+                          <Flag
+                            className="w-2.5 h-2.5"
+                            fill={priority === 'high' ? 'currentColor' : 'none'}
+                          />
+                          <span>
+                            {localizePriority(priority, lang)} ({count})
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {visibleTasks.length === 0 ? (
+                  <p className="text-xs text-ink-muted py-3">
+                    {isRu
+                      ? 'Задач с таким приоритетом пока нет.'
+                      : 'No tasks with this priority yet.'}
+                  </p>
+                ) : (
+                  <ul className="space-y-1">
+                    {visibleTasks.map((task) => {
+                      const priority = getTaskPriority(task);
+                      const isHighOpen = priority === 'high' && !task.completed;
+                      const isLowOpen = priority === 'low' && !task.completed;
+                      return (
+                        <li
+                          key={task.id}
+                          className={`group flex items-start gap-3 py-2.5 px-2.5 -mx-2.5 rounded-xl transition-colors ${
+                            isHighOpen
+                              ? 'bg-rose-soft/35'
+                              : 'hover:bg-surface-subtle/50'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleToggleTask(task.id)}
+                            aria-label={task.text}
+                            className={`mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer active:scale-90 ${
+                              poppedKey === task.id ? 'animate-check-pop' : ''
+                            } ${
+                              task.completed
+                                ? 'bg-spruce border-spruce text-on-spruce'
+                                : isHighOpen
+                                  ? 'bg-surface border-rose-muted/65 hover:border-rose-muted'
+                                  : 'bg-surface border-line-strong hover:border-spruce'
+                            }`}
+                          >
+                            {task.completed && <Check className="w-3.5 h-3.5" strokeWidth={2.5} />}
+                          </button>
+                          <div className="flex-1 min-w-0">
+                            <p
+                              className={`text-sm leading-snug ${
+                                task.completed
+                                  ? 'line-through text-ink-muted'
+                                  : isHighOpen
+                                    ? 'text-ink font-medium'
+                                    : isLowOpen
+                                      ? 'text-ink-secondary'
+                                      : 'text-ink'
+                              }`}
+                            >
+                              {task.text}
+                            </p>
+                            {(task.timeOfDay !== 'anytime' || priority !== 'medium') && (
+                              <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] mt-0.5">
+                                {priority === 'high' && (
+                                  <span
+                                    className={`inline-flex items-center gap-1 font-medium ${
+                                      task.completed ? 'text-ink-muted' : 'text-rose-muted'
+                                    }`}
+                                  >
+                                    <Flag className="w-2.5 h-2.5" fill="currentColor" />
+                                    {localizePriority('high', lang)}
+                                  </span>
+                                )}
+                                {priority === 'low' && (
+                                  <span className="inline-flex items-center gap-1 text-ink-muted">
+                                    <Flag className="w-2.5 h-2.5" />
+                                    {localizePriority('low', lang)}
+                                  </span>
+                                )}
+                                {task.timeOfDay !== 'anytime' && (
+                                  <span className="text-ink-muted">
+                                    {localizeTimeSlot(task.timeOfDay, lang)}
+                                  </span>
+                                )}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleCycleTaskPriority(task.id)}
+                              title={
+                                isRu
+                                  ? `Приоритет: ${localizePriority(priority, lang)} (нажмите, чтобы сменить)`
+                                  : `Priority: ${localizePriority(priority, lang)} (tap to change)`
+                              }
+                              aria-label={
+                                isRu
+                                  ? `Сменить приоритет задачи «${task.text}»`
+                                  : `Change priority for "${task.text}"`
+                              }
+                              className={`p-1.5 rounded-md cursor-pointer transition-opacity ${
+                                priority === 'high'
+                                  ? 'text-rose-muted hover:bg-rose-soft opacity-100'
+                                  : priority === 'low'
+                                    ? 'text-ink-muted hover:text-ink hover:bg-surface-subtle opacity-100'
+                                    : 'text-ink-muted hover:text-spruce hover:bg-spruce-soft opacity-100 sm:opacity-0 sm:group-hover:opacity-100'
+                              }`}
+                            >
+                              <Flag
+                                className="w-3.5 h-3.5"
+                                fill={priority === 'high' ? 'currentColor' : 'none'}
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteTask(task.id)}
+                              aria-label={isRu ? 'Удалить задачу' : 'Delete task'}
+                              className="p-1.5 rounded-md text-ink-muted opacity-100 sm:opacity-0 sm:group-hover:opacity-100 hover:text-rose-muted hover:bg-rose-soft cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
             )}
           </section>
 
-          {/* People I communicated with */}
-          <section className="bg-surface border border-line rounded-xl p-6 space-y-5">
+          {/* People Spoken With */}
+          <section className="paper-card rounded-2xl p-6 space-y-5">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div>
-                <h2 className="font-serif text-xl font-medium text-ink">
-                  People I spoke with
+                <h2 className="font-serif text-[26px] font-semibold tracking-[-0.015em] text-ink leading-tight">
+                  {isRu ? 'С кем я общалась' : 'People I spoke with'}
                 </h2>
                 <p className="text-xs text-ink-muted mt-0.5 font-mono tabular-nums">
-                  {entry.communications.length}{' '}
-                  {entry.communications.length === 1 ? 'conversation' : 'conversations'} ·{' '}
-                  {formatDuration(totalCommMinutes)} total
+                  {isRu
+                    ? `диалогов: ${entry.communications.length}`
+                    : `${entry.communications.length} ${
+                        entry.communications.length === 1 ? 'conversation' : 'conversations'
+                      }`}
                 </p>
               </div>
               {!showCommForm && (
@@ -798,7 +1108,7 @@ export function TodayView({
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-surface-subtle text-ink hover:bg-line/70 whitespace-nowrap cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Log conversation</span>
+                  <span>{isRu ? 'Записать диалог' : 'Log conversation'}</span>
                 </button>
               )}
             </div>
@@ -811,7 +1121,7 @@ export function TodayView({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1.5">
                     <label htmlFor="comm-person" className="text-xs font-medium text-ink-secondary">
-                      Person
+                      {isRu ? 'Человек' : 'Person'}
                     </label>
                     <input
                       id="comm-person"
@@ -820,7 +1130,7 @@ export function TodayView({
                       required
                       value={commPerson}
                       onChange={(e) => setCommPerson(e.target.value)}
-                      placeholder="Name (e.g., Maya Chen)"
+                      placeholder={isRu ? 'Имя' : 'Name'}
                       className="w-full text-sm text-ink placeholder:text-ink-muted bg-canvas border border-line rounded-lg px-3 py-2 focus:bg-surface focus:border-spruce outline-none"
                     />
                     <datalist id="known-people-list">
@@ -830,44 +1140,30 @@ export function TodayView({
                     </datalist>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div className="space-y-1.5">
-                      <label htmlFor="comm-channel" className="text-xs font-medium text-ink-secondary">
-                        Channel
-                      </label>
-                      <select
-                        id="comm-channel"
-                        value={commChannel}
-                        onChange={(e) => setCommChannel(e.target.value as InteractionChannel)}
-                        className="w-full text-sm text-ink bg-canvas border border-line rounded-lg px-2.5 py-2 focus:bg-surface focus:border-spruce outline-none"
-                      >
-                        {CHANNELS.map((ch) => (
-                          <option key={ch} value={ch}>
-                            {ch}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="space-y-1.5">
-                      <label htmlFor="comm-duration" className="text-xs font-medium text-ink-secondary">
-                        Minutes
-                      </label>
-                      <input
-                        id="comm-duration"
-                        type="number"
-                        min={1}
-                        max={1440}
-                        value={commDuration}
-                        onChange={(e) => setCommDuration(e.target.value)}
-                        className="w-full text-sm font-mono tabular-nums text-ink bg-canvas border border-line rounded-lg px-3 py-2 focus:bg-surface focus:border-spruce outline-none"
-                      />
-                    </div>
+                  <div className="space-y-1.5">
+                    <label htmlFor="comm-channel" className="text-xs font-medium text-ink-secondary">
+                      {isRu ? 'Формат' : 'Channel'}
+                    </label>
+                    <select
+                      id="comm-channel"
+                      value={commChannel}
+                      onChange={(e) => setCommChannel(e.target.value as InteractionChannel)}
+                      className="w-full text-sm text-ink bg-canvas border border-line rounded-lg px-2.5 py-2 focus:bg-surface focus:border-spruce outline-none"
+                    >
+                      {CHANNELS.map((ch) => (
+                        <option key={ch} value={ch}>
+                          {localizeChannel(ch, lang)}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
 
                 {knownPeople.length > 0 && !editingCommId && (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs text-ink-muted mr-1">Recent:</span>
+                    <span className="text-xs text-ink-muted mr-1">
+                      {isRu ? 'Недавние:' : 'Recent:'}
+                    </span>
                     {knownPeople.slice(0, 6).map((person) => (
                       <button
                         key={person}
@@ -887,46 +1183,154 @@ export function TodayView({
 
                 <div className="space-y-1.5">
                   <span className="text-xs font-medium text-ink-secondary block">
-                    How did this interaction affect your mood?
+                    {isRu
+                      ? 'Как это общение повлияло на настроение?'
+                      : 'How did this interaction affect your mood?'}
                   </span>
                   <div className="grid grid-cols-5 gap-1.5">
-                    {IMPACT_OPTIONS.map((opt) => {
-                      const active = commImpact === opt.value;
+                    {IMPACT_VALUES.map((val) => {
+                      const active = commImpact === val;
+                      const short = val > 0 ? `+${val}` : String(val);
                       return (
                         <button
-                          key={opt.value}
+                          key={val}
                           type="button"
-                          onClick={() => setCommImpact(opt.value)}
+                          onClick={() => setCommImpact(val)}
                           className={`py-2 px-1 rounded-lg border text-center cursor-pointer ${
                             active
-                              ? opt.value < 0
+                              ? val < 0
                                 ? 'bg-rose-soft border-rose-muted/40 text-rose-muted'
-                                : opt.value === 0
+                                : val === 0
                                   ? 'bg-surface-subtle border-line-strong text-ink'
                                   : 'bg-spruce-soft border-spruce/40 text-spruce'
                               : 'bg-surface border-line text-ink-secondary hover:border-line-strong'
                           }`}
                         >
                           <span className="block text-xs font-mono font-medium tabular-nums">
-                            {opt.short}
+                            {short}
                           </span>
-                          <span className="block text-[11px] truncate">{opt.label}</span>
+                          <span className="block text-[10px] truncate">
+                            {localizeImpact(val, lang)}
+                          </span>
                         </button>
                       );
                     })}
                   </div>
                 </div>
 
+                {/* Feelings during and after conversation */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-medium text-ink-secondary block">
+                      {isRu ? 'Чувства во время общения' : 'Feelings during'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setFeelingPickerTarget('during')}
+                      className="w-full text-left text-xs text-ink-secondary bg-canvas border border-line rounded-xl px-3 py-2.5 hover:border-line-strong hover:text-ink cursor-pointer flex items-center justify-between gap-2"
+                    >
+                      <span className="truncate">
+                        {commFeelingsDuring.length === 0
+                          ? isRu
+                            ? 'Выбрать чувства…'
+                            : 'Choose feelings…'
+                          : isRu
+                            ? `Выбрано: ${commFeelingsDuring.length}`
+                            : `${commFeelingsDuring.length} selected`}
+                      </span>
+                      <Plus className="w-3.5 h-3.5 shrink-0 text-ink-muted" />
+                    </button>
+                    {commFeelingsDuring.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {commFeelingsDuring.map((fId) => {
+                          const tone = getFeelingTone(fId);
+                          return (
+                            <button
+                              key={fId}
+                              type="button"
+                              onClick={() =>
+                                setCommFeelingsDuring((prev) => prev.filter((x) => x !== fId))
+                              }
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] cursor-pointer ${
+                                tone === 'positive'
+                                  ? 'bg-spruce-soft text-spruce border-spruce/25'
+                                  : tone === 'heavy'
+                                    ? 'bg-rose-soft text-rose-muted border-rose-muted/25'
+                                    : 'bg-surface-subtle text-ink border-line'
+                              }`}
+                            >
+                              <span>{getFeelingLabel(fId, lang)}</span>
+                              <X className="w-2.5 h-2.5 opacity-65" />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-medium text-ink-secondary block">
+                      {isRu ? 'Чувства после общения' : 'Feelings after'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setFeelingPickerTarget('after')}
+                      className="w-full text-left text-xs text-ink-secondary bg-canvas border border-line rounded-xl px-3 py-2.5 hover:border-line-strong hover:text-ink cursor-pointer flex items-center justify-between gap-2"
+                    >
+                      <span className="truncate">
+                        {commFeelingsAfter.length === 0
+                          ? isRu
+                            ? 'Выбрать чувства…'
+                            : 'Choose feelings…'
+                          : isRu
+                            ? `Выбрано: ${commFeelingsAfter.length}`
+                            : `${commFeelingsAfter.length} selected`}
+                      </span>
+                      <Plus className="w-3.5 h-3.5 shrink-0 text-ink-muted" />
+                    </button>
+                    {commFeelingsAfter.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {commFeelingsAfter.map((fId) => {
+                          const tone = getFeelingTone(fId);
+                          return (
+                            <button
+                              key={fId}
+                              type="button"
+                              onClick={() =>
+                                setCommFeelingsAfter((prev) => prev.filter((x) => x !== fId))
+                              }
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] cursor-pointer ${
+                                tone === 'positive'
+                                  ? 'bg-spruce-soft text-spruce border-spruce/25'
+                                  : tone === 'heavy'
+                                    ? 'bg-rose-soft text-rose-muted border-rose-muted/25'
+                                    : 'bg-surface-subtle text-ink border-line'
+                              }`}
+                            >
+                              <span>{getFeelingLabel(fId, lang)}</span>
+                              <X className="w-2.5 h-2.5 opacity-65" />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
                 <div className="space-y-1.5">
                   <label htmlFor="comm-note" className="text-xs font-medium text-ink-secondary">
-                    Note (optional)
+                    {isRu ? 'Заметка (необязательно)' : 'Note (optional)'}
                   </label>
                   <input
                     id="comm-note"
                     type="text"
                     value={commNote}
                     onChange={(e) => setCommNote(e.target.value)}
-                    placeholder="What stood out or how you felt afterward..."
+                    placeholder={
+                      isRu
+                        ? 'Что запомнилось или как вы себя чувствовали после…'
+                        : 'What stood out or how you felt afterward...'
+                    }
                     className="w-full text-sm text-ink placeholder:text-ink-muted bg-canvas border border-line rounded-lg px-3 py-2 focus:bg-surface focus:border-spruce outline-none"
                   />
                 </div>
@@ -937,13 +1341,19 @@ export function TodayView({
                     onClick={resetCommForm}
                     className="px-3.5 py-2 rounded-lg text-xs font-medium text-ink-secondary hover:text-ink hover:bg-surface-subtle cursor-pointer"
                   >
-                    Cancel
+                    {isRu ? 'Отмена' : 'Cancel'}
                   </button>
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-lg text-xs font-medium bg-spruce text-white hover:bg-spruce-hover cursor-pointer"
+                    className="px-4 py-2 rounded-xl text-xs font-medium bg-spruce text-on-spruce hover:bg-spruce-hover cursor-pointer"
                   >
-                    {editingCommId ? 'Save changes' : 'Save conversation'}
+                    {editingCommId
+                      ? isRu
+                        ? 'Сохранить'
+                        : 'Save changes'
+                      : isRu
+                        ? 'Добавить'
+                        : 'Save conversation'}
                   </button>
                 </div>
               </form>
@@ -951,8 +1361,9 @@ export function TodayView({
 
             {entry.communications.length === 0 ? (
               <p className="text-sm text-ink-muted py-4 border-t border-line">
-                No conversations logged for this day. Track who you talk to and how each exchange
-                leaves you feeling.
+                {isRu
+                  ? 'За этот день диалогов пока нет. Отмечайте, с кем вы общались и как это влияло на состояние.'
+                  : 'No conversations logged for this day. Track who you talk to and how each exchange leaves you feeling.'}
               </p>
             ) : (
               <ul className="divide-y divide-line border-t border-line">
@@ -969,18 +1380,40 @@ export function TodayView({
                         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                           <span className="text-sm font-medium text-ink">{comm.personName}</span>
                           <span className="text-xs text-ink-muted">
-                            {comm.channel} ·{' '}
-                            <span className="font-mono tabular-nums">
-                              {formatDuration(comm.durationMinutes)}
-                            </span>
+                            {localizeChannel(comm.channel, lang)}
                           </span>
                         </div>
                         <p className={`text-xs font-medium ${impactColor}`}>
                           <span className="font-mono tabular-nums">
                             {comm.moodImpact > 0 ? `+${comm.moodImpact}` : comm.moodImpact}
                           </span>{' '}
-                          {getImpactLabel(comm.moodImpact)}
+                          {localizeImpact(comm.moodImpact, lang)}
                         </p>
+                        {((comm.feelingsDuring?.length ?? 0) > 0 ||
+                          (comm.feelingsAfter?.length ?? 0) > 0) && (
+                          <div className="text-xs text-ink-secondary space-y-0.5 pt-0.5">
+                            {(comm.feelingsDuring?.length ?? 0) > 0 && (
+                              <p>
+                                <span className="text-ink-muted">
+                                  {isRu ? 'Во время: ' : 'During: '}
+                                </span>
+                                {(comm.feelingsDuring ?? [])
+                                  .map((id) => getFeelingLabel(id, lang))
+                                  .join(', ')}
+                              </p>
+                            )}
+                            {(comm.feelingsAfter?.length ?? 0) > 0 && (
+                              <p>
+                                <span className="text-ink-muted">
+                                  {isRu ? 'После: ' : 'After: '}
+                                </span>
+                                {(comm.feelingsAfter ?? [])
+                                  .map((id) => getFeelingLabel(id, lang))
+                                  .join(', ')}
+                              </p>
+                            )}
+                          </div>
+                        )}
                         {comm.note && (
                           <p className="text-xs text-ink-secondary leading-relaxed pt-0.5">
                             {comm.note}
@@ -991,7 +1424,7 @@ export function TodayView({
                         <button
                           type="button"
                           onClick={() => handleStartEditComm(comm)}
-                          aria-label={`Edit conversation with ${comm.personName}`}
+                          aria-label={isRu ? 'Изменить' : 'Edit'}
                           className="p-1.5 rounded-md text-ink-muted hover:text-ink hover:bg-surface-subtle cursor-pointer"
                         >
                           <Pencil className="w-3.5 h-3.5" />
@@ -999,7 +1432,7 @@ export function TodayView({
                         <button
                           type="button"
                           onClick={() => handleDeleteComm(comm.id)}
-                          aria-label={`Delete conversation with ${comm.personName}`}
+                          aria-label={isRu ? 'Удалить' : 'Delete'}
                           className="p-1.5 rounded-md text-ink-muted hover:text-rose-muted hover:bg-rose-soft cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1013,14 +1446,15 @@ export function TodayView({
           </section>
         </div>
 
-        {/* Right column: Five Gratitudes + Journal Note */}
+        {/* Right column: Five Gratitudes + Daily Note */}
         <div className="lg:col-span-5 space-y-5">
-          {/* 5 Gratitudes */}
-          <section className="bg-surface border border-line rounded-xl p-6 space-y-5">
+          <section className="paper-card rounded-2xl p-6 space-y-5">
             <div className="flex items-baseline justify-between gap-2">
-              <h2 className="font-serif text-xl font-medium text-ink">Five gratitudes</h2>
+              <h2 className="font-serif text-[26px] font-semibold tracking-[-0.015em] text-ink leading-tight">
+                {isRu ? 'Пять благодарностей' : 'Five gratitudes'}
+              </h2>
               <span className="text-xs text-ink-muted font-mono tabular-nums">
-                {gratitudeCount} of 5
+                {isRu ? `${gratitudeCount} из 5` : `${gratitudeCount} of 5`}
               </span>
             </div>
 
@@ -1041,25 +1475,14 @@ export function TodayView({
                         showKarma(allBlocksDone ? 'dayComplete' : 'gratitudes');
                       }
                     }}
-                    placeholder={
-                      idx === 0
-                        ? 'A quiet moment or small kindness...'
-                        : idx === 1
-                          ? 'Something about your health or home...'
-                          : idx === 2
-                            ? 'A person you appreciated...'
-                            : idx === 3
-                              ? 'Something that made today easier...'
-                              : 'One more thing worth noticing...'
-                    }
-                    aria-label={`Gratitude ${idx + 1}`}
+                    placeholder={gratitudePlaceholders[idx]}
+                    aria-label={isRu ? `Благодарность ${idx + 1}` : `Gratitude ${idx + 1}`}
                     className="flex-1 text-sm text-ink placeholder:text-ink-muted/70 bg-transparent border-b border-line focus:border-spruce py-2 outline-none"
                   />
                 </div>
               ))}
             </div>
 
-            {/* Subtle progress bar */}
             <div className="pt-2">
               <div className="h-1 w-full bg-surface-subtle rounded-full overflow-hidden">
                 <div
@@ -1069,17 +1492,24 @@ export function TodayView({
               </div>
               <p className="text-xs text-ink-muted mt-2">
                 {gratitudeCount === 5
-                  ? 'All five recorded for today.'
-                  : `${5 - gratitudeCount} remaining to complete today's page.`}
+                  ? isRu
+                    ? 'Все пять благодарностей записаны.'
+                    : 'All five recorded for today.'
+                  : isRu
+                    ? `Осталось записать: ${5 - gratitudeCount}.`
+                    : `${5 - gratitudeCount} remaining to complete today's page.`}
               </p>
             </div>
           </section>
 
-          {/* Daily Note */}
-          <section className="bg-surface border border-line rounded-xl p-6 space-y-3">
+          <section className="paper-card rounded-2xl p-6 space-y-3">
             <div className="flex items-baseline justify-between gap-2">
-              <h2 className="font-serif text-xl font-medium text-ink">Daily note</h2>
-              <span className="text-xs text-ink-muted">Saved locally</span>
+              <h2 className="font-serif text-[26px] font-semibold tracking-[-0.015em] text-ink leading-tight">
+                {isRu ? 'Заметка дня' : 'Daily note'}
+              </h2>
+              <span className="text-xs text-ink-muted">
+                {isRu ? 'Автосохранение' : 'Auto-saved'}
+              </span>
             </div>
             <textarea
               value={entry.journalNote}
@@ -1087,7 +1517,11 @@ export function TodayView({
                 onUpdateEntry((curr) => ({ ...curr, journalNote: e.target.value }))
               }
               rows={6}
-              placeholder="Write freely about how today unfolded, patterns you noticed, or anything on your mind..."
+              placeholder={
+                isRu
+                  ? 'Пишите свободно о том, как прошёл день, что вы заметили или что сейчас на душе…'
+                  : 'Write freely about how today unfolded, patterns you noticed, or anything on your mind...'
+              }
               className="w-full text-sm leading-relaxed text-ink placeholder:text-ink-muted/70 bg-canvas border border-line rounded-lg p-3.5 resize-y focus:bg-surface focus:border-spruce outline-none"
             />
           </section>
@@ -1099,6 +1533,36 @@ export function TodayView({
         insight={activeKarma?.insight ?? null}
         onNextInsight={handleNextInsight}
         onClose={handleCloseKarma}
+      />
+
+      <FeelingPickerModal
+        open={feelingPickerTarget !== null}
+        title={
+          feelingPickerTarget === 'during'
+            ? isRu
+              ? 'Чувства во время общения'
+              : 'Feelings during'
+            : isRu
+              ? 'Чувства после общения'
+              : 'Feelings after'
+        }
+        subtitle={commPerson.trim() || (isRu ? 'К этому человеку' : 'Toward this person')}
+        selected={feelingPickerTarget === 'during' ? commFeelingsDuring : commFeelingsAfter}
+        onChange={(next) => {
+          if (feelingPickerTarget === 'during') setCommFeelingsDuring(next);
+          else if (feelingPickerTarget === 'after') setCommFeelingsAfter(next);
+        }}
+        onClose={() => setFeelingPickerTarget(null)}
+      />
+
+      <TaskSuggestionsModal
+        open={showTaskIdeas}
+        existingTasks={entry.tasks}
+        defaultTimeSlot={newTaskSlot}
+        defaultPriority={newTaskPriority}
+        onAddTask={handleAddTaskDirect}
+        onRemoveTaskById={handleDeleteTask}
+        onClose={() => setShowTaskIdeas(false)}
       />
     </div>
   );

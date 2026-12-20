@@ -109,6 +109,8 @@ service cloud.firestore {
         && isValidGratitudes(data.gratitudes)
         && data.habitLogs is map
         && data.habitLogs.size() <= 30
+        && (!('hourlyFeelings' in data) || (data.hourlyFeelings is map && data.hourlyFeelings.size() <= 24))
+        && (!('hourlyThoughts' in data) || (data.hourlyThoughts is map && data.hourlyThoughts.size() <= 24))
         && data.journalNote is string
         && data.journalNote.size() <= 15000
         && data.createdAt is timestamp
@@ -190,7 +192,7 @@ service cloud.firestore {
           && isValidId(userId)
           && isValidDateKey(dateKey)
           && incoming().keys().hasAll(['ownerId', 'date', 'mood', 'tasks', 'communications', 'gratitudes', 'habitLogs', 'journalNote', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['ownerId', 'date', 'mood', 'tasks', 'communications', 'gratitudes', 'habitLogs', 'journalNote', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'date', 'mood', 'tasks', 'communications', 'gratitudes', 'habitLogs', 'hourlyFeelings', 'hourlyThoughts', 'journalNote', 'createdAt', 'updatedAt'])
           && isValidDayEntry(incoming(), userId, dateKey)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -204,15 +206,17 @@ service cloud.firestore {
           && incoming().date == existing().date
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && (
-            incoming().diff(existing()).affectedKeys().hasOnly(['mood', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['tasks', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['communications', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['gratitudes', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['habitLogs', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['journalNote', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['mood', 'tasks', 'communications', 'gratitudes', 'habitLogs', 'journalNote', 'updatedAt'])
-          );
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'mood',
+            'tasks',
+            'communications',
+            'gratitudes',
+            'habitLogs',
+            'hourlyFeelings',
+            'hourlyThoughts',
+            'journalNote',
+            'updatedAt'
+          ]);
 
         allow delete: if isVerifiedOwner(userId)
           && isValidId(userId)

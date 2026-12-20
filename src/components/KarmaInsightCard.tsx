@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { RefreshCw, X } from 'lucide-react';
 import { KarmaBlockId, KarmaInsight } from '../data/vedicInsights';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface KarmaInsightCardProps {
   blockId: KarmaBlockId | null;
@@ -17,6 +18,7 @@ export function KarmaInsightCard({
   onNextInsight,
   onClose,
 }: KarmaInsightCardProps) {
+  const { isRu } = useLanguage();
   const [paused, setPaused] = useState(false);
   const [progress, setProgress] = useState(1);
 
@@ -54,22 +56,29 @@ export function KarmaInsightCard({
       aria-live="polite"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
-      className="fixed z-40 left-4 right-4 bottom-20 lg:left-auto lg:right-8 lg:bottom-8 lg:w-[400px] bg-surface border border-spruce/35 rounded-xl shadow-[0_14px_38px_-14px_rgba(15,23,42,0.22)] overflow-hidden animate-[karmaSlideIn_220ms_cubic-bezier(0.16,1,0.3,1)]"
+      className="fixed z-40 left-4 right-4 bottom-20 lg:left-auto lg:right-8 lg:bottom-8 lg:w-[400px] paper-float rounded-2xl overflow-hidden animate-[karmaSlideIn_220ms_cubic-bezier(0.16,1,0.3,1)]"
     >
       <div className="p-5 space-y-3">
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-1 min-w-0">
             <p className="text-xs text-spruce font-medium">
-              {isFullDay ? 'Итог дня' : 'Блок завершён'} · {insight.concept}
+              {isFullDay
+                ? isRu
+                  ? 'Итог дня'
+                  : 'Day summary'
+                : isRu
+                  ? 'Блок завершён'
+                  : 'Block complete'}{' '}
+              · {insight.concept}
             </p>
-            <h3 className="font-serif text-lg font-medium text-ink leading-snug">
+            <h3 className="font-serif text-[22px] font-semibold text-ink leading-snug">
               {insight.blockTitle}
             </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Закрыть подсказку"
+            aria-label={isRu ? 'Закрыть подсказку' : 'Dismiss insight'}
             className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-surface-subtle cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
@@ -86,7 +95,7 @@ export function KarmaInsightCard({
             className="inline-flex items-center gap-1.5 text-xs font-medium text-spruce hover:underline whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RefreshCw className="w-3 h-3" />
-            <span>Другой инсайт</span>
+            <span>{isRu ? 'Другой инсайт' : 'Another insight'}</span>
           </button>
         </div>
       </div>

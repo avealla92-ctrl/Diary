@@ -30,18 +30,18 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     if (this.state.hasError) {
       return (
         <div className="min-h-screen bg-canvas text-ink flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-surface border border-line rounded-xl p-6 space-y-4">
-            <h1 className="font-serif text-2xl font-medium text-ink">
+          <div className="max-w-md w-full paper-card rounded-2xl p-6 space-y-4">
+            <h1 className="font-serif text-[28px] font-semibold tracking-[-0.015em] text-ink leading-tight">
               Something went wrong
             </h1>
             <p className="text-sm text-ink-secondary leading-relaxed">
-              Daybook encountered an unexpected error while syncing or displaying your diary.
-              Your saved entries remain safe.
+              Daybook encountered an unexpected error while displaying your diary.
+              Your saved entries remain safe on this device.
             </p>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="px-4 py-2 rounded-lg text-sm font-medium bg-spruce text-white hover:bg-spruce-hover cursor-pointer"
+              className="px-4 py-2.5 rounded-xl text-sm font-medium bg-spruce text-on-spruce hover:bg-spruce-hover cursor-pointer"
             >
               Reload page
             </button>

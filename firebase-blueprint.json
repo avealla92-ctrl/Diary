@@ -70,6 +70,14 @@
           "type": "object",
           "description": "Map of habitId to { status, note } (max 30 keys)."
         },
+        "hourlyFeelings": {
+          "type": "object",
+          "description": "Optional map of hour key (00..23) to { feelings: string[], note?: string } (max 24 keys)."
+        },
+        "hourlyThoughts": {
+          "type": "object",
+          "description": "Optional map of hour key (00..23) to thought text string (max 24 keys)."
+        },
         "journalNote": {
           "type": "string",
           "maxLength": 15000
