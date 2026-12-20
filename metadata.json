@@ -1,0 +1,6 @@
+{
+  "name": "Daybook",
+  "description": "A calm personal diary for daily tasks, five gratitudes, communication mood analysis, a habit of the month, and weekly reviews.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

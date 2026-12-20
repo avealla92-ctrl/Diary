@@ -1,0 +1,297 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global hardened helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() > 0
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(val) {
+      return val is string
+        && val.size() == 10
+        && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidMonthKey(val) {
+      return val is string
+        && val.size() == 7
+        && val.matches('^[0-9]{4}-[0-9]{2}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Validation Blueprints (synced with firebase-blueprint.json) ---
+    function isValidUserProfile(data, userId) {
+      return data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.displayName is string
+        && data.displayName.size() <= 120
+        && data.email is string
+        && data.email.size() <= 254
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGratitudes(listVal) {
+      return listVal is list
+        && listVal.size() == 5
+        && listVal[0] is string
+        && listVal[0].size() <= 500
+        && listVal[1] is string
+        && listVal[1].size() <= 500
+        && listVal[2] is string
+        && listVal[2].size() <= 500
+        && listVal[3] is string
+        && listVal[3].size() <= 500
+        && listVal[4] is string
+        && listVal[4].size() <= 500;
+    }
+
+    function isValidMood(mood) {
+      return mood == null
+        || (mood is int && mood >= 1 && mood <= 5);
+    }
+
+    function isValidTaskList(tasks) {
+      return tasks is list
+        && tasks.size() <= 50
+        && (tasks.size() == 0 || (tasks[0] is map && tasks[0].keys().hasOnly(['id', 'text', 'completed', 'timeOfDay', 'createdAt'])));
+    }
+
+    function isValidCommList(comms) {
+      return comms is list
+        && comms.size() <= 50
+        && (comms.size() == 0 || (comms[0] is map && comms[0].keys().hasOnly(['id', 'personName', 'channel', 'durationMinutes', 'moodImpact', 'note'])));
+    }
+
+    function isValidDayEntry(data, userId, dateKey) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidDateKey(data.date)
+        && data.date == dateKey
+        && isValidMood(data.mood)
+        && isValidTaskList(data.tasks)
+        && isValidCommList(data.communications)
+        && isValidGratitudes(data.gratitudes)
+        && data.habitLogs is map
+        && data.habitLogs.size() <= 30
+        && data.journalNote is string
+        && data.journalNote.size() <= 15000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHabit(data, userId, habitId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidId(data.id)
+        && data.id == habitId
+        && isValidMonthKey(data.monthKey)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 160
+        && data.intention is string
+        && data.intention.size() <= 500
+        && data.cue is string
+        && data.cue.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReflection(data, userId, weekStart) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidDateKey(data.weekStart)
+        && data.weekStart == weekStart
+        && data.highlights is string
+        && data.highlights.size() <= 6000
+        && data.energyDrain is string
+        && data.energyDrain.size() <= 6000
+        && data.nextWeekFocus is string
+        && data.nextWeekFocus.size() <= 6000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection: /users/{userId} (PII isolated strictly to verified owner) ---
+    match /users/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && incoming().keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt']);
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      // --- Subcollection: /users/{userId}/entries/{dateKey} ---
+      match /entries/{dateKey} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidDateKey(dateKey)
+          && (resource == null || existing().ownerId == request.auth.uid);
+
+        allow list: if isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidDateKey(dateKey)
+          && incoming().keys().hasAll(['ownerId', 'date', 'mood', 'tasks', 'communications', 'gratitudes', 'habitLogs', 'journalNote', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'date', 'mood', 'tasks', 'communications', 'gratitudes', 'habitLogs', 'journalNote', 'createdAt', 'updatedAt'])
+          && isValidDayEntry(incoming(), userId, dateKey)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidDateKey(dateKey)
+          && isValidDayEntry(incoming(), userId, dateKey)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().date == existing().date
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['mood', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['tasks', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['communications', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['gratitudes', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['habitLogs', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['journalNote', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['mood', 'tasks', 'communications', 'gratitudes', 'habitLogs', 'journalNote', 'updatedAt'])
+          );
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidDateKey(dateKey)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // --- Subcollection: /users/{userId}/habits/{habitId} ---
+      match /habits/{habitId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(habitId)
+          && (resource == null || existing().ownerId == request.auth.uid);
+
+        allow list: if isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(habitId)
+          && incoming().keys().hasAll(['ownerId', 'id', 'monthKey', 'title', 'intention', 'cue', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'id', 'monthKey', 'title', 'intention', 'cue', 'createdAt', 'updatedAt'])
+          && isValidHabit(incoming(), userId, habitId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(habitId)
+          && isValidHabit(incoming(), userId, habitId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().monthKey == existing().monthKey
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'intention', 'cue', 'updatedAt']);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(habitId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // --- Subcollection: /users/{userId}/reflections/{weekStart} ---
+      match /reflections/{weekStart} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidDateKey(weekStart)
+          && (resource == null || existing().ownerId == request.auth.uid);
+
+        allow list: if isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidDateKey(weekStart)
+          && incoming().keys().hasAll(['ownerId', 'weekStart', 'highlights', 'energyDrain', 'nextWeekFocus', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'weekStart', 'highlights', 'energyDrain', 'nextWeekFocus', 'createdAt', 'updatedAt'])
+          && isValidReflection(incoming(), userId, weekStart)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidDateKey(weekStart)
+          && isValidReflection(incoming(), userId, weekStart)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().weekStart == existing().weekStart
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['highlights', 'energyDrain', 'nextWeekFocus', 'updatedAt']);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidDateKey(weekStart)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

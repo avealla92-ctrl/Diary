@@ -1,0 +1,210 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private profile metadata for an authenticated Daybook owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "DayEntry": {
+      "title": "Daily Diary Entry",
+      "description": "A single day's mood, tasks, conversations, five gratitudes, habit logs, and journal note.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "mood": {
+          "type": "integer",
+          "description": "Daily mood rating from 1 (Rough) to 5 (Great), or null if unset."
+        },
+        "tasks": {
+          "type": "array",
+          "description": "Bounded list (max 50) of daily task objects."
+        },
+        "communications": {
+          "type": "array",
+          "description": "Bounded list (max 50) of daily communication logs with mood impact."
+        },
+        "gratitudes": {
+          "type": "array",
+          "description": "Exactly 5 gratitude strings for the day."
+        },
+        "habitLogs": {
+          "type": "object",
+          "description": "Map of habitId to { status, note } (max 30 keys)."
+        },
+        "journalNote": {
+          "type": "string",
+          "maxLength": 15000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "date",
+        "mood",
+        "tasks",
+        "communications",
+        "gratitudes",
+        "habitLogs",
+        "journalNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MonthlyHabit": {
+      "title": "Monthly Habit",
+      "description": "A habit tracked every day during a specific month.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "monthKey": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^[0-9]{4}-[0-9]{2}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "intention": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "cue": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "id", "monthKey", "title", "intention", "cue", "createdAt", "updatedAt"]
+    },
+    "WeeklyReflection": {
+      "title": "Weekly Reflection",
+      "description": "Owner's written reflection prompts for a specific Monday–Sunday week.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "weekStart": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "highlights": {
+          "type": "string",
+          "maxLength": 6000
+        },
+        "energyDrain": {
+          "type": "string",
+          "maxLength": 6000
+        },
+        "nextWeekFocus": {
+          "type": "string",
+          "maxLength": 6000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "weekStart",
+        "highlights",
+        "energyDrain",
+        "nextWeekFocus",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile document accessible exclusively by its authenticated owner."
+    },
+    "/users/{userId}/entries/{dateKey}": {
+      "schema": { "$ref": "#/entities/DayEntry" },
+      "description": "Daily diary pages keyed by YYYY-MM-DD under the owner's namespace."
+    },
+    "/users/{userId}/habits/{habitId}": {
+      "schema": { "$ref": "#/entities/MonthlyHabit" },
+      "description": "Monthly habits owned by the user."
+    },
+    "/users/{userId}/reflections/{weekStart}": {
+      "schema": { "$ref": "#/entities/WeeklyReflection" },
+      "description": "Weekly review reflection notes keyed by Monday YYYY-MM-DD."
+    }
+  }
+}
