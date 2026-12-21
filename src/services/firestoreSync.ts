@@ -50,24 +50,48 @@ function sanitizeMood(mood: MoodScore | null): MoodScore | null {
 }
 
 function sanitizeTasks(tasks: DailyTask[]): DailyTask[] {
-  return tasks.slice(0, 50).map((t) => ({
-    id: sanitizeId(t.id, 'task'),
-    text: clampStr(t.text, 500),
-    completed: Boolean(t.completed),
-    timeOfDay: t.timeOfDay || 'anytime',
-    createdAt: clampStr(t.createdAt || new Date().toISOString(), 64),
-  }));
+  return tasks.slice(0, 50).map((t) => {
+    const out: DailyTask = {
+      id: sanitizeId(t.id, 'task'),
+      text: clampStr(t.text, 500),
+      completed: Boolean(t.completed),
+      timeOfDay: t.timeOfDay || 'anytime',
+      createdAt: clampStr(t.createdAt || new Date().toISOString(), 64),
+    };
+    if (t.priority === 'high' || t.priority === 'medium' || t.priority === 'low') {
+      out.priority = t.priority;
+    }
+    return out;
+  });
+}
+
+function sanitizeFeelingIds(list: string[] | undefined): string[] {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+    .map((f) => clampStr(f.trim(), 80))
+    .slice(0, 20);
 }
 
 function sanitizeComms(comms: CommunicationEntry[]): CommunicationEntry[] {
-  return comms.slice(0, 50).map((c) => ({
-    id: sanitizeId(c.id, 'comm'),
-    personName: clampStr(c.personName, 120),
-    channel: c.channel,
-    durationMinutes: Math.max(1, Math.min(1440, Math.round(Number(c.durationMinutes) || 15))),
-    moodImpact: Math.max(-2, Math.min(2, Math.round(Number(c.moodImpact) || 0))) as CommunicationEntry['moodImpact'],
-    note: clampStr(c.note, 1000),
-  }));
+  return comms.slice(0, 50).map((c) => {
+    const out: CommunicationEntry = {
+      id: sanitizeId(c.id, 'comm'),
+      personName: clampStr(c.personName, 120),
+      channel: c.channel,
+      moodImpact: Math.max(
+        -2,
+        Math.min(2, Math.round(Number(c.moodImpact) || 0))
+      ) as CommunicationEntry['moodImpact'],
+      feelingsDuring: sanitizeFeelingIds(c.feelingsDuring),
+      feelingsAfter: sanitizeFeelingIds(c.feelingsAfter),
+      note: clampStr(c.note, 1000),
+    };
+    if (typeof c.durationMinutes === 'number' && Number.isFinite(c.durationMinutes)) {
+      out.durationMinutes = Math.max(1, Math.min(1440, Math.round(c.durationMinutes)));
+    }
+    return out;
+  });
 }
 
 function sanitizeGratitudes(
@@ -183,9 +207,9 @@ function mapEntryDoc(docId: string, data: Record<string, unknown>): DayEntry {
   return {
     date: dateKey,
     mood: sanitizeMood((data.mood ?? null) as MoodScore | null),
-    tasks: Array.isArray(data.tasks) ? (data.tasks as DailyTask[]) : [],
+    tasks: Array.isArray(data.tasks) ? sanitizeTasks(data.tasks as DailyTask[]) : [],
     communications: Array.isArray(data.communications)
-      ? (data.communications as CommunicationEntry[])
+      ? sanitizeComms(data.communications as CommunicationEntry[])
       : [],
     gratitudes: sanitizeGratitudes([
       typeof rawGratitudes[0] === 'string' ? rawGratitudes[0] : '',
@@ -438,6 +462,16 @@ export async function saveDayEntryToCloud(
       existsInCloud ? OperationType.UPDATE : OperationType.CREATE,
       path
     );
+  }
+}
+
+export async function deleteDayEntryFromCloud(uid: string, dateKey: string): Promise<void> {
+  if (!DATE_RE.test(dateKey)) return;
+  const path = `users/${uid}/entries/${dateKey}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'entries', dateKey));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

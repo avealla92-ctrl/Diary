@@ -86,13 +86,28 @@ service cloud.firestore {
     function isValidTaskList(tasks) {
       return tasks is list
         && tasks.size() <= 50
-        && (tasks.size() == 0 || (tasks[0] is map && tasks[0].keys().hasOnly(['id', 'text', 'completed', 'timeOfDay', 'createdAt'])));
+        && (
+          tasks.size() == 0
+          || (
+            tasks[0] is map
+            && tasks[0].keys().hasOnly(['id', 'text', 'completed', 'timeOfDay', 'priority', 'createdAt'])
+            && (!('priority' in tasks[0]) || tasks[0].priority in ['high', 'medium', 'low'])
+          )
+        );
     }
 
     function isValidCommList(comms) {
       return comms is list
         && comms.size() <= 50
-        && (comms.size() == 0 || (comms[0] is map && comms[0].keys().hasOnly(['id', 'personName', 'channel', 'durationMinutes', 'moodImpact', 'note'])));
+        && (
+          comms.size() == 0
+          || (
+            comms[0] is map
+            && comms[0].keys().hasOnly(['id', 'personName', 'channel', 'durationMinutes', 'moodImpact', 'feelingsDuring', 'feelingsAfter', 'note'])
+            && (!('feelingsDuring' in comms[0]) || (comms[0].feelingsDuring is list && comms[0].feelingsDuring.size() <= 20))
+            && (!('feelingsAfter' in comms[0]) || (comms[0].feelingsAfter is list && comms[0].feelingsAfter.size() <= 20))
+          )
+        );
     }
 
     function isValidDayEntry(data, userId, dateKey) {

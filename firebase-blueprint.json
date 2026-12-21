@@ -56,11 +56,11 @@
         },
         "tasks": {
           "type": "array",
-          "description": "Bounded list (max 50) of daily task objects."
+          "description": "Bounded list (max 50) of daily task objects { id, text, completed, timeOfDay, priority?, createdAt }."
         },
         "communications": {
           "type": "array",
-          "description": "Bounded list (max 50) of daily communication logs with mood impact."
+          "description": "Bounded list (max 50) of daily communication logs { id, personName, channel, durationMinutes?, moodImpact, feelingsDuring?, feelingsAfter?, note }."
         },
         "gratitudes": {
           "type": "array",

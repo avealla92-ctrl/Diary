@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { addDays, format, parseISO, subDays } from 'date-fns';
 import {
   ArrowDownLeft,
+  ArrowRightLeft,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -40,6 +41,7 @@ import { KarmaBlockId, KarmaInsight, pickKarmaInsight } from '../data/vedicInsig
 import { KarmaInsightCard } from './KarmaInsightCard';
 import { FeelingPickerModal } from './FeelingPickerModal';
 import { TaskSuggestionsModal } from './TaskSuggestionsModal';
+import { hasDayContent, MoveDayModal, MoveDayStrategy } from './MoveDayModal';
 import { getFeelingLabel, getFeelingTone } from '../data/feelingsCatalog';
 import {
   localizeChannel,
@@ -56,9 +58,11 @@ interface TodayViewProps {
   previousDayTasks: DailyTask[];
   monthHabits: MonthlyHabit[];
   knownPeople: string[];
+  allEntries: Record<string, DayEntry>;
   onChangeDate: (dateKey: string) => void;
   onUpdateEntry: (updater: (current: DayEntry) => DayEntry) => void;
   onSetDayHabit: (habitId: string, status: HabitStatus, note?: string) => void;
+  onMoveDay: (fromDateKey: string, toDateKey: string, strategy: MoveDayStrategy) => void;
   onOpenHabitSetup: () => void;
 }
 
@@ -85,9 +89,11 @@ export function TodayView({
   previousDayTasks,
   monthHabits,
   knownPeople,
+  allEntries,
   onChangeDate,
   onUpdateEntry,
   onSetDayHabit,
+  onMoveDay,
   onOpenHabitSetup,
 }: TodayViewProps) {
   const { lang, dateLocale, isRu } = useLanguage();
@@ -97,6 +103,7 @@ export function TodayView({
   const [newTaskPriority, setNewTaskPriority] = useState<TaskPriority>('medium');
   const [taskPriorityFilter, setTaskPriorityFilter] = useState<'all' | TaskPriority>('all');
   const [showTaskIdeas, setShowTaskIdeas] = useState(false);
+  const [showMoveDayModal, setShowMoveDayModal] = useState(false);
 
   const [showCommForm, setShowCommForm] = useState(false);
   const [editingCommId, setEditingCommId] = useState<string | null>(null);
@@ -555,6 +562,17 @@ export function TodayView({
               <ChevronRight className="w-4 h-4" />
             </button>
           </div>
+          {hasDayContent(entry) && (
+            <button
+              type="button"
+              onClick={() => setShowMoveDayModal(true)}
+              title={isRu ? 'Перенести записи на другую дату' : 'Move entry to another date'}
+              aria-label={isRu ? 'Перенести записи на другую дату' : 'Move entry to another date'}
+              className="p-2.5 rounded-xl paper-card text-ink-secondary hover:text-spruce hover:bg-surface-subtle cursor-pointer shrink-0"
+            >
+              <ArrowRightLeft className="w-4 h-4" />
+            </button>
+          )}
           {!isToday && (
             <button
               type="button"
@@ -1563,6 +1581,15 @@ export function TodayView({
         onAddTask={handleAddTaskDirect}
         onRemoveTaskById={handleDeleteTask}
         onClose={() => setShowTaskIdeas(false)}
+      />
+
+      <MoveDayModal
+        open={showMoveDayModal}
+        sourceDateKey={dateKey}
+        sourceEntry={entry}
+        existingEntries={allEntries}
+        onMoveDay={onMoveDay}
+        onClose={() => setShowMoveDayModal(false)}
       />
     </div>
   );

@@ -3,12 +3,13 @@ import {
   BarChart3,
   BookOpen,
   CalendarCheck,
-  Download,
+  Cloud,
   HardDrive,
   HeartPulse,
   MessageSquareText,
   Moon,
   Palette,
+  Save,
   Smartphone,
   Sun,
   Users,
@@ -26,6 +27,8 @@ interface SidebarProps {
   storageMode: StorageMode;
   connectedFileName: string | null;
   filePermissionNeeded: boolean;
+  cloudUserEmail: string | null;
+  cloudSyncing: boolean;
   onOpenBackup: () => void;
   onOpenPalette: () => void;
 }
@@ -55,6 +58,8 @@ export function Sidebar({
   storageMode,
   connectedFileName,
   filePermissionNeeded,
+  cloudUserEmail,
+  cloudSyncing,
   onOpenBackup,
   onOpenPalette,
 }: SidebarProps) {
@@ -132,6 +137,32 @@ export function Sidebar({
     </button>
   );
 
+  const saveButton = (
+    <button
+      type="button"
+      onClick={onOpenBackup}
+      aria-label={isRu ? 'Сохранение, облако и резервная копия' : 'Save, cloud sync, and backup'}
+      title={
+        cloudUserEmail
+          ? isRu
+            ? `Облако: ${cloudUserEmail}`
+            : `Cloud: ${cloudUserEmail}`
+          : isRu
+            ? 'Сохранение и облако'
+            : 'Storage & cloud'
+      }
+      className={`p-2 rounded-xl border border-line bg-surface-subtle hover:bg-surface-hover cursor-pointer shrink-0 ${
+        filePermissionNeeded
+          ? 'text-rose-muted'
+          : cloudUserEmail
+            ? 'text-spruce'
+            : 'text-ink-secondary hover:text-spruce'
+      }`}
+    >
+      <Save className="w-3.5 h-3.5" strokeWidth={1.8} />
+    </button>
+  );
+
   return (
     <>
       {/* Desktop Floating Spatial Rail */}
@@ -146,6 +177,7 @@ export function Sidebar({
               >
                 Daybook
               </button>
+              {saveButton}
             </div>
             <div className="flex items-center justify-between gap-2">
               {langToggle}
@@ -214,14 +246,25 @@ export function Sidebar({
             </button>
           </div>
 
-          {/* Quiet on-device storage readout & backup */}
-          <div className="border-t border-line pt-3.5 px-1 space-y-1.5">
+          {/* Quiet storage / cloud status */}
+          <div className="border-t border-line pt-3.5 px-1">
             <button
               type="button"
               onClick={onOpenBackup}
-              className="px-2 text-[11px] text-ink-muted hover:text-ink inline-flex items-center gap-1.5 w-full text-left cursor-pointer"
+              className="px-2 py-1.5 rounded-xl text-[11px] text-ink-muted hover:text-ink hover:bg-surface-subtle inline-flex items-center gap-1.5 w-full text-left cursor-pointer"
             >
-              {storageMode === 'file' && connectedFileName ? (
+              {cloudUserEmail ? (
+                <>
+                  <Cloud className="w-3.5 h-3.5 shrink-0 text-spruce" strokeWidth={1.75} />
+                  <span className="truncate">
+                    {cloudSyncing
+                      ? isRu
+                        ? 'Синхронизация…'
+                        : 'Syncing…'
+                      : cloudUserEmail}
+                  </span>
+                </>
+              ) : storageMode === 'file' && connectedFileName ? (
                 <>
                   <HardDrive
                     className={`w-3.5 h-3.5 shrink-0 ${filePermissionNeeded ? 'text-rose-muted' : 'text-spruce'}`}
@@ -238,18 +281,9 @@ export function Sidebar({
               ) : (
                 <>
                   <Smartphone className="w-3.5 h-3.5 shrink-0 text-spruce" strokeWidth={1.75} />
-                  <span>{isRu ? 'Кэш браузера' : 'Browser cache'}</span>
+                  <span className="truncate">{isRu ? 'На этом устройстве' : 'On this device'}</span>
                 </>
               )}
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenBackup}
-              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium text-ink-secondary hover:text-ink hover:bg-surface-subtle cursor-pointer whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
-              <span>{isRu ? 'Хранилище и копия' : 'Storage & backup'}</span>
             </button>
           </div>
         </div>
@@ -265,17 +299,10 @@ export function Sidebar({
           Daybook
         </button>
         <div className="flex items-center gap-1.5 shrink-0">
+          {saveButton}
           {paletteButton}
           {themeToggle}
           {langToggle}
-          <button
-            type="button"
-            onClick={onOpenBackup}
-            className="p-2 rounded-xl border border-line bg-surface-subtle text-ink-secondary hover:text-ink"
-            aria-label={isRu ? 'Данные и копия' : 'Data and backup'}
-          >
-            <Download className="w-3.5 h-3.5" strokeWidth={1.75} />
-          </button>
         </div>
       </header>
 
